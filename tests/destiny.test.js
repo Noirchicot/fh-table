@@ -377,33 +377,30 @@ test("areas are rewritten into AboveVTT's AoE grammar and left bare; the rest st
   assert.match(rollRuns("a 60-foot-long, 5-foot-wide line"), /<\/span>60-foot-long, 5-foot-wide Line$/);
   assert.match(rollRuns("a 10-foot-radius, 40-foot-high cylinder"), /<\/span>10-foot-radius, 40-foot-high Cylinder$/);
   assert.match(rollRuns("a 20-foot-radius sphere"), /<\/span>20-foot-radius Sphere$/);
-  // AboveVTT has no Emanation template: in the text it keeps its words, shielded
-  assert.equal(rollRuns("a 10-ft emanation"), `${S}a 10-ft emanation</span>`);
   // a bare range is not an area
   assert.equal(rollRuns("within 60 feet"), `${S}within 60 feet</span>`);
 });
 
-test("a card's Range/Area field gets an AoE button, coloured by its damage type", () => {
-  const html = destinyCardHtml(vibCard({ fields: [["Range/Area", "Self (10-foot radius)"], ["Damage/Effect", "Fire"]] }));
-  assert.match(html, /\(<\/span>10-foot-radius Sphere<span class="ignore-abovevtt-formating">\)<\/span><\/b><span class="ignore-abovevtt-formating" style="display:none"> Fire damage<\/span><\/p>/);
-  const em = destinyCardHtml(vibCard({ fields: [["Range/Area", "Self (10-ft emanation)"]] }));
-  assert.match(em, /<\/span>10-foot-radius Sphere<span/);
-  assert.doesNotMatch(em, /display:none/);
-  // a plain range stays plain, shielded
-  assert.match(destinyCardHtml(vibCard()), /<b><span class="ignore-abovevtt-formating">120 feet<\/span><\/b>/);
+test("the Range/Area field stays plain; the template button sits in the text, emanations included", () => {
+  const S = '<span class="ignore-abovevtt-formating">';
+  const corona = destinyCardHtml(vibCard({
+    fields: [["Range/Area", "Self (10-foot radius)"], ["Damage/Effect", "Fire"]],
+    text: "Creatures in a 10-ft emanation around you: [[9d6]] fire and radiant (DEX save half).",
+  }));
+  assert.match(corona, new RegExp(`<b>${S}Self \\(10-foot radius\\)</span></b>`));
+  assert.match(corona, new RegExp(`<p style="margin:0 0 4px">${S}Creatures in a </span>10-foot-radius Sphere${S} around you: </span>9d6`));
+  assert.doesNotMatch(corona, /<td[^>]*>[^]*?display:none[^]*?<\/td>/);
+  assert.match(rollRuns("a 15-foot Emanation"), /<\/span>15-foot-radius Sphere$/);
+  assert.match(rollRuns("a 30-ft aura"), /<\/span>30-foot-radius Sphere$/);
+  assert.match(destinyCardHtml(vibCard({ fields: [["Range/Area", "150 feet"]], text: "in a 20-foot-radius Sphere" })), new RegExp(`<b>${S}150 feet</span></b>`));
+  // a light radius is not a template
+  assert.match(rollRuns("It sheds Dim Light in a 10-foot radius."), /^<span class="ignore-abovevtt-formating">It sheds Dim Light in a 10-foot radius\.<\/span>$/);
 });
 
-test("a Range/Area with only a range borrows the text's first area; a light radius in prose stays text", () => {
-  const S = '<span class="ignore-abovevtt-formating">';
-  const html = destinyCardHtml(vibCard({
-    fields: [["Range/Area", "150 feet"], ["Damage/Effect", "Fire"]],
-    text: "Each creature in a 20-foot-radius Sphere takes [[8d6]] Fire damage, then a 5-foot Cube.",
-  }));
-  assert.match(html, new RegExp(`<b>${S}150 feet · </span>20-foot-radius Sphere</b>${S.replace('">', '" style="display:none">')} Fire damage</span></p>`));
-  // no area anywhere: the range stays plain
-  assert.match(destinyCardHtml(vibCard()), /<b><span class="ignore-abovevtt-formating">120 feet<\/span><\/b>/);
-  // "sheds Dim Light in a 10-foot radius" is not a template, in the text or for the field
-  const light = destinyCardHtml(vibCard({ fields: [["Range/Area", "60 feet"]], text: "It sheds Dim Light in a 10-foot radius." }));
-  assert.match(light, /<b><span class="ignore-abovevtt-formating">60 feet<\/span><\/b>/);
-  assert.match(light, /Dim Light in a 10-foot radius\.<\/span>/);
+test("an area in the text takes its colour from the Damage/Effect field when the text names no damage", () => {
+  const html = destinyCardHtml(vibCard({ fields: [["Damage/Effect", "Fire"]], text: "Creatures in a 10-ft emanation around you: [[9d6]] fire and radiant." }));
+  assert.match(html, /9d6<span class="ignore-abovevtt-formating"> fire and radiant\.<\/span><span class="ignore-abovevtt-formating" style="display:none"> Fire damage<\/span><\/p>/);
+  // text that already says "<type> damage" keeps its own, and no area means no hint
+  assert.doesNotMatch(destinyCardHtml(vibCard({ fields: [["Damage/Effect", "Fire"]], text: "in a 20-foot Cube, [[3d6]] cold damage" })), /display:none/);
+  assert.doesNotMatch(destinyCardHtml(vibCard({ fields: [["Damage/Effect", "Fire"]], text: "One creature takes [[3d6]]." })), /display:none/);
 });
