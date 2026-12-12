@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Fate's Hand — AboveVTT Bridge",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Posts resolved Fate's Hand campaign events into the DM's AboveVTT game log.",
   "minimum_chrome_version": "116",
   "permissions": ["storage", "scripting"],

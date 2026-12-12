@@ -392,3 +392,18 @@ test("a card's Range/Area field gets an AoE button, coloured by its damage type"
   // a plain range stays plain, shielded
   assert.match(destinyCardHtml(vibCard()), /<b><span class="ignore-abovevtt-formating">120 feet<\/span><\/b>/);
 });
+
+test("a Range/Area with only a range borrows the text's first area; a light radius in prose stays text", () => {
+  const S = '<span class="ignore-abovevtt-formating">';
+  const html = destinyCardHtml(vibCard({
+    fields: [["Range/Area", "150 feet"], ["Damage/Effect", "Fire"]],
+    text: "Each creature in a 20-foot-radius Sphere takes [[8d6]] Fire damage, then a 5-foot Cube.",
+  }));
+  assert.match(html, new RegExp(`<b>${S}150 feet · </span>20-foot-radius Sphere</b>${S.replace('">', '" style="display:none">')} Fire damage</span></p>`));
+  // no area anywhere: the range stays plain
+  assert.match(destinyCardHtml(vibCard()), /<b><span class="ignore-abovevtt-formating">120 feet<\/span><\/b>/);
+  // "sheds Dim Light in a 10-foot radius" is not a template, in the text or for the field
+  const light = destinyCardHtml(vibCard({ fields: [["Range/Area", "60 feet"]], text: "It sheds Dim Light in a 10-foot radius." }));
+  assert.match(light, /<b><span class="ignore-abovevtt-formating">60 feet<\/span><\/b>/);
+  assert.match(light, /Dim Light in a 10-foot radius\.<\/span>/);
+});

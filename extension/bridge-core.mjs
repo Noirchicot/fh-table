@@ -255,6 +255,15 @@ const areaRuns = (t, rules = AREA_RULES) => {
   }
 };
 export const fieldRuns = (t) => areaRuns(t, FIELD_AREA_RULES);
+// The first area of a text, in AboveVTT's grammar ("" when it has none).
+const firstArea = (t) => {
+  let best = null;
+  for (const [re, fmt] of AREA_RULES) {
+    const m = re.exec(String(t ?? "").replace(/\[\[[^\]]*\]\]/g, " "));
+    if (m && (!best || m.index < best.m.index)) best = { m, fmt };
+  }
+  return best ? best.fmt(best.m) : "";
+};
 
 export const rollRuns = (t) =>
   String(t ?? "")
@@ -284,10 +293,18 @@ export const destinyCardHtml = (card) => {
   const dmg = fields.find((f) => /damage/i.test(text(f[0])))?.[1];
   const dmgType = DAMAGE_TYPES.find((d) => new RegExp(`\\b${d}\\b`, "i").test(text(dmg)));
   const hint = dmgType ? `<span class="${AVTT_IGNORE}" style="display:none"> ${dmgType} damage</span>` : "";
-  const value = (f) =>
-    /area/i.test(text(f[0])) && fieldRuns(text(f[1])) !== shield(text(f[1]))
-      ? `<p style="margin:0"><b>${fieldRuns(text(f[1]))}</b>${hint}</p>`
-      : `<b>${shield(text(f[1]))}</b>`;
+  // A Range/Area that names only a range ("150 feet") borrows the first area
+  // of the spell text, so the template button is always in the same place.
+  // AboveVTT labels its button with the phrase it parsed, so the label is the
+  // full "20-foot-radius Sphere", not a shorter one.
+  const textArea = firstArea(c.text);
+  const value = (f) => {
+    const v = text(f[1]);
+    if (!/area/i.test(text(f[0]))) return `<b>${shield(v)}</b>`;
+    if (fieldRuns(v) !== shield(v)) return `<p style="margin:0"><b>${fieldRuns(v)}</b>${hint}</p>`;
+    if (textArea) return `<p style="margin:0"><b>${shield(`${v} · `)}${escapeHtml(textArea)}</b>${hint}</p>`;
+    return `<b>${shield(v)}</b>`;
+  };
   const grid = pairs.length
     ? `<table style="border-collapse:collapse;font-size:12px;margin:2px 0 4px;width:100%">` +
       pairs
