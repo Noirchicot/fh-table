@@ -269,7 +269,19 @@ export const cleanCampaignCode = (value) => {
 
 export const chooseAboveVttTab = (probes) => {
   const ready = (Array.isArray(probes) ? probes : []).filter((probe) => probe?.ready && probe?.connected && probe?.dm);
-  if (!ready.length) return { ok: false, error: "No connected AboveVTT DM tab is available." };
+  if (!ready.length) {
+    // Say WHICH check failed on the best candidate, so a refusal can be fixed
+    // from the popup alone (AboveVTT changes its internals between versions).
+    const list = Array.isArray(probes) ? probes : [];
+    if (!list.length) return { ok: false, error: "No D&D Beyond campaign tab is open." };
+    const best = list.find((p) => p?.ready && p?.dm) || list.find((p) => p?.ready) || list[0];
+    const why = !best?.ready
+      ? `AboveVTT is not loaded in this tab (${best?.detail || "window.MB.inject_chat missing"})`
+      : !best?.dm
+        ? "this AboveVTT tab is not the DM view"
+        : `AboveVTT's game connection was not found (${best?.detail || "no detail"})`;
+    return { ok: false, error: `No connected AboveVTT DM tab: ${why}.` };
+  }
   if (ready.length === 1) return { ok: true, tabId: ready[0].tabId };
   const active = ready.filter((probe) => probe.active);
   if (active.length === 1) return { ok: true, tabId: active[0].tabId };
