@@ -10,8 +10,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { cleanDestinyPost, cleanSheet, destinyEvent, sheetLine, makeSeenSet } from "../destiny.mjs";
-import { emptyLedger, planEvent } from "../extension/bridge-core.mjs";
+import { cleanDestinyPost, cleanSheet, cleanCard, destinyEvent, sheetLine, makeSeenSet } from "../destiny.mjs";
+import { emptyLedger, planEvent, rollRuns, destinyCardHtml } from "../extension/bridge-core.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_PATH = path.join(__dirname, "..", "table-server.mjs");
@@ -87,7 +87,8 @@ test("the bridge prints a connecting player's mini Destiny sheet with the card a
   assert.match(plan.message, /Score 9 · Points 6 · Potency 3/);
   assert.match(plan.message, /Dice d4● d6○ d8●/);
   assert.match(plan.message, /Vibrations 2\/9: Starfall \(VP 2\)/);
-  assert.match(plan.html, /^<span><b>✦ Lirien/);
+  // shielded: AboveVTT must not turn "d4", "Score 9" or "−1" into roll buttons
+  assert.match(plan.html, /^<span class="ignore-abovevtt-formating"><b>✦ Lirien/);
   assert.equal(plan.inject.player, "Lirien");
   assert.equal(plan.inject.img, "https://noirchicot.github.io/fh-phb/assets/img/tarot/major/thumbs/XVII.jpg");
   assert.equal("rollType" in plan.inject, false);
@@ -100,6 +101,46 @@ test("the bridge prints an action line, escaped, and marks a late one", () => {
   assert.match(plan.message, /^Lirien — Destiny \(earlier, .+\) · d8 rolled 6: <b>−6<\/b> Points · Points 0$/);
   assert.doesNotMatch(plan.html, /<b>−6<\/b>/);
   assert.equal(planEvent(plan.nextLedger, ev).action, "ignore");
+});
+
+const vibCard = (over = {}) => ({
+  kind: "vibration",
+  title: "Pale Radiance",
+  sub: "VP 3 Vibration · Moonbeam · Level 2 Evocation",
+  arcana: "The Moon",
+  n: "XVIII",
+  fields: [["Casting Time", "Action"], ["Range/Area", "120 feet"], ["Attack/Save", "CON Save (DC 13)"]],
+  text: "Each creature takes [[2d10]] Radiant damage.\n\nUsing a Higher-Level Spell Slot. The damage increases by 1d10 for each level above 2.",
+  foot: "Cast as a Vibration: costs 1 Destiny Point.",
+  ...over,
+});
+
+test("a shared card is bounded; a share without a card is refused", () => {
+  assert.equal(cleanDestinyPost({ kind: "share" }), null);
+  const p = cleanDestinyPost({ kind: "share", card: vibCard({ n: "../x", fields: [["a", "b"], "junk", ["c", "<i>d</i>"]], text: "x".repeat(9000) }) });
+  assert.equal(p.card.n, "0");
+  assert.equal(p.card.fields.length, 2);
+  assert.equal(p.card.text.length, 6000);
+  assert.equal(cleanCard({ title: "" }), null);
+});
+
+test("only [[rolls]] stay bare for AboveVTT; every other number is shielded", () => {
+  assert.equal(rollRuns("takes [[2d10]] damage"), '<span class="ignore-abovevtt-formating">takes </span>2d10<span class="ignore-abovevtt-formating"> damage</span>');
+  // a [[…]] that is not dice notation stays shielded text
+  assert.equal(rollRuns("[[<b>]]"), '<span class="ignore-abovevtt-formating">&lt;b&gt;</span>');
+  const html = destinyCardHtml(vibCard());
+  assert.match(html, /<\/span>2d10<span/);
+  assert.match(html, /<span class="ignore-abovevtt-formating">Using a Higher-Level Spell Slot\. The damage increases by 1d10/);
+  assert.doesNotMatch(html, /<script/);
+});
+
+test("the bridge prints a shared card with the card's arcana as portrait", () => {
+  const ev = destinyEvent({ code: CODE, pseudo: "Sol", sheet: cleanSheet(sheet()), kind: "card", card: cleanCard(vibCard()), now: 5, id: "destiny-card-Sol-x" });
+  const plan = planEvent(emptyLedger(), ev);
+  assert.equal(plan.action, "deliver");
+  assert.equal(plan.message, "Pale Radiance · VP 3 Vibration · Moonbeam · Level 2 Evocation");
+  assert.match(plan.html, /Pale Radiance/);
+  assert.equal(plan.inject.img, "https://noirchicot.github.io/fh-phb/assets/img/tarot/major/thumbs/XVIII.jpg");
 });
 
 // ---------- the real server ----------
@@ -241,6 +282,63 @@ test("a different character under the same pseudo keeps the old copy as a backup
     const bak = files.filter((f) => f.endsWith(".bak.json"));
     assert.equal(bak.length, 1);
     assert.equal(JSON.parse(fs.readFileSync(path.join(t.archiveDir, CODE, "destiny", bak[0]), "utf8")).char.id, "old");
+  } finally {
+    await stop(t.child);
+    await worker.close();
+    fs.rmSync(t.archiveDir, { recursive: true, force: true });
+  }
+});
+
+test("Send to game log: the card reaches the feed and the spy, still nothing reaches the Worker", async () => {
+  const worker = await startFakeWorker();
+  const t = spawnTable(worker.origin);
+  try {
+    await waitHealthy(t.base);
+    const now = Date.now();
+    await post(`${t.base}/destiny/${CODE}/Sol`, { kind: "sync", sheet: sheet(), char: char() });
+    const feed = await openFeed(t.port);
+    const before = worker.requests.length;
+    const r = await post(`${t.base}/destiny/${CODE}/Sol`, { kind: "share", card: vibCard() });
+    assert.equal(r.status, 200);
+    await new Promise((res) => setTimeout(res, 150));
+    const cards = feed.frames.filter((f) => Date.parse(f.event.ts) >= now - 50 && f.event.display.kind === "card");
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].event.display.card.title, "Pale Radiance");
+    feed.close();
+    assert.deepEqual(worker.requests.slice(before), []);
+    const spy = await (await fetch(`${t.base}/destiny/${CODE}`)).json();
+    assert.equal(spy.actions.at(-1).k, "card");
+    assert.match(spy.actions.at(-1).m, /^Sent to the game log: Pale Radiance/);
+  } finally {
+    await stop(t.child);
+    await worker.close();
+    fs.rmSync(t.archiveDir, { recursive: true, force: true });
+  }
+});
+
+test("Remove takes a player off the table without deleting anything", async () => {
+  const worker = await startFakeWorker();
+  const t = spawnTable(worker.origin);
+  try {
+    await waitHealthy(t.base);
+    await post(`${t.base}/destiny/${CODE}/Sol`, { kind: "sync", sheet: sheet(), char: char({ id: "old" }) });
+    await post(`${t.base}/destiny/${CODE}/Sol`, { kind: "sync", sheet: sheet(), char: char({ id: "new" }) });
+    await post(`${t.base}/destiny/${CODE}/Ana`, { kind: "sync", sheet: sheet({ name: "Ana" }), char: char({ id: "a" }) });
+    // Only from the DM's own browser:
+    assert.equal((await fetch(`${t.base}/destiny/${CODE}/Sol/remove`, { method: "POST" })).status, 403);
+    const r = await fetch(`${t.base}/destiny/${CODE}/Sol/remove`, { method: "POST", headers: { "X-FH-Spy": "1" } }).then((x) => x.json());
+    assert.equal(r.ok, true);
+    assert.equal(r.moved.length, 2); // the copy and its .bak
+    const dir = path.join(t.archiveDir, CODE, "destiny");
+    assert.equal(fs.existsSync(path.join(dir, "Sol.json")), false);
+    assert.equal(fs.readdirSync(path.join(dir, "removed")).length, 2);
+    const spy = await (await fetch(`${t.base}/destiny/${CODE}`)).json();
+    assert.deepEqual(spy.players.map((p) => p.pseudo), ["Ana"]);
+    // A tracker still joined comes back at its next contact.
+    await post(`${t.base}/destiny/${CODE}/Sol`, { kind: "ping" });
+    const spy2 = await (await fetch(`${t.base}/destiny/${CODE}`)).json();
+    assert.equal(spy2.players.length, 2);
+    assert.equal((await fetch(`${t.base}/destiny/${CODE}/Nobody/remove`, { method: "POST", headers: { "X-FH-Spy": "1" } })).status, 404);
   } finally {
     await stop(t.child);
     await worker.close();

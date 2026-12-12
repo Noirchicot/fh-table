@@ -19,7 +19,7 @@
 import { cleanText, clampInt } from "./lib.mjs";
 
 export const DESTINY_SCHEMA = "fh-destiny/1";
-export const DESTINY_KINDS = new Set(["hello", "sync", "ping", "refresh-applied", "refresh-declined"]);
+export const DESTINY_KINDS = new Set(["hello", "sync", "ping", "refresh-applied", "refresh-declined", "share"]);
 export const MAX_DESTINY_BODY_BYTES = 96_000;
 export const MAX_ACTIONS_PER_POST = 100;
 export const ONLINE_MS = 3 * 60 * 1000; // a tracker pings every 60 s while open
@@ -94,11 +94,43 @@ export const cleanActions = (raw, now = Date.now()) => {
   return out;
 };
 
+// A spell-style card the player chose to "Send to game log": a Vibration, an
+// Arcana power or a roll. Plain strings only, bounded; in `text`, [[2d10]]
+// marks a real roll (the bridge leaves it rollable, every other number is
+// shielded from AboveVTT's dice scanner).
+const CARD_KINDS = new Set(["vibration", "power", "roll"]);
+export const cleanCard = (raw) => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const title = str(raw.title, 80);
+  if (!title) return null;
+  const rows = (v, n, a, b) =>
+    Array.isArray(v)
+      ? v.slice(0, n).filter(Array.isArray).map((r) => [str(r[0], a), str(r[1], b)]).filter((r) => r[0] || r[1])
+      : [];
+  const long = (v, max) => (typeof v === "string" ? v.replace(/\r/g, "").slice(0, max).replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "") : "");
+  return {
+    kind: CARD_KINDS.has(raw.kind) ? raw.kind : "vibration",
+    title,
+    sub: str(raw.sub, 140),
+    arcana: str(raw.arcana, 40),
+    n: ARCANA_RE.test(String(raw.n || "")) ? String(raw.n) : "0",
+    by: str(raw.by, 40),
+    fields: rows(raw.fields, 8, 30, 160),
+    text: long(raw.text, 6000),
+    table: rows(raw.table, 12, 40, 20),
+    note: long(raw.note, 400),
+    foot: long(raw.foot, 400),
+  };
+};
+
 export const cleanDestinyPost = (body, now = Date.now()) => {
   if (!body || typeof body !== "object" || Array.isArray(body)) return null;
   const kind = DESTINY_KINDS.has(body.kind) ? body.kind : null;
   if (!kind) return null;
+  const card = kind === "share" ? cleanCard(body.card) : null;
+  if (kind === "share" && !card) return null;
   return {
+    card,
     kind,
     client: str(body.client, 60),
     sheet: cleanSheet(body.sheet),
@@ -129,7 +161,7 @@ export const cardThumb = (arcana) => `${TAROT_THUMB}${encodeURIComponent(ARCANA_
 // fh-event/1 "note" for the feed. `display.schema` lets the AboveVTT bridge
 // pick its Destiny rendering; `title`/`parts` keep any generic reader (the v1
 // dock, the dev harness) readable without knowing this schema.
-export const destinyEvent = ({ code, pseudo, sheet, kind, action, now = Date.now(), id }) => {
+export const destinyEvent = ({ code, pseudo, sheet, kind, action, card, now = Date.now(), id }) => {
   const name = sheet?.name || pseudo;
   const base = {
     schema: "fh-event/1",
@@ -141,6 +173,21 @@ export const destinyEvent = ({ code, pseudo, sheet, kind, action, now = Date.now
     rev: 0,
     intent: null,
   };
+  if (kind === "card") {
+    return {
+      ...base,
+      actor: { ...base.actor, avatarUrl: cardThumb(card?.n || sheet?.arcana) },
+      id: id || `destiny-card-${pseudo}-${now}`,
+      display: {
+        schema: DESTINY_SCHEMA,
+        kind: "card",
+        title: card.title,
+        total: null,
+        parts: [{ k: "", v: [card.title, card.sub].filter(Boolean).join(" — ") }],
+        card,
+      },
+    };
+  }
   if (kind === "sheet") {
     return {
       ...base,

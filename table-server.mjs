@@ -526,6 +526,32 @@ const loadDestiny = () => {
   if (destiny.size) log(`Destiny: ${destiny.size} player copy(ies) on disk in ${DESTINY_DIR}`);
 };
 
+const removeDestiny = (pseudo, now = Date.now()) => {
+  const stamp = new Date(now).toISOString().replace(/[:.]/g, "-");
+  const dir = path.join(DESTINY_DIR, "removed");
+  fs.mkdirSync(dir, { recursive: true });
+  const moved = [];
+  let names = [];
+  try {
+    names = fs.readdirSync(DESTINY_DIR);
+  } catch {
+    /* nothing on disk yet */
+  }
+  for (const name of names) {
+    if (name !== `${pseudo}.json` && !(name.startsWith(`${pseudo}.`) && name.endsWith(".bak.json"))) continue;
+    const to = path.join(dir, name.replace(/\.json$/, `.removed-${stamp}.json`));
+    try {
+      fs.renameSync(path.join(DESTINY_DIR, name), to);
+      moved.push(path.basename(to));
+    } catch (err) {
+      log(`could not move ${name} to removed/: ${err.message}`, "warn");
+    }
+  }
+  destiny.delete(pseudo);
+  log(`Destiny: ${pseudo} removed from the table — files kept in ${dir}`);
+  return moved;
+};
+
 const publishSheet = (record, now = Date.now()) => {
   if (!record.sheet) return;
   publish(destinyEvent({ code: CODE, pseudo: record.pseudo, sheet: record.sheet, kind: "sheet", now }), { mirror: false });
@@ -562,6 +588,16 @@ const handleDestinyPost = (pseudo, post, now = Date.now()) => {
 
   let added = 0;
   const lines = [];
+  if (post.kind === "share" && post.card) {
+    // "Send to game log": the card goes to the AboveVTT log as it is; the spy
+    // and the actions file keep one line saying it was sent.
+    const cardId = `${now.toString(36)}${crypto.randomBytes(3).toString("hex")}`;
+    publish(destinyEvent({ code: CODE, pseudo, sheet: record.sheet, kind: "card", card: post.card, now, id: `destiny-card-${pseudo}-${cardId}` }), { mirror: false });
+    const row = { key: `${pseudo}|card-${cardId}`, id: `card-${cardId}`, pseudo, name: record.sheet?.name || pseudo, t: now, m: `Sent to the game log: ${post.card.title}${post.card.sub ? ` (${post.card.sub})` : ""}`, k: "card", points: record.sheet?.points ?? null, at: nowIso };
+    destinySeen.add(row.key);
+    destinyActions.push(row);
+    lines.push(JSON.stringify(row));
+  }
   for (const action of post.actions) {
     const key = `${pseudo}|${action.id}`;
     if (destinySeen.has(key)) continue;
@@ -1075,6 +1111,17 @@ const server = http.createServer(async (req, res) => {
       }
       writeDestiny(record);
       return sendJson(res, req, { ok: true, pendingRefresh: record.pendingRefresh ? { id: record.pendingRefresh.id, at: record.pendingRefresh.at } : null });
+    }
+
+    // "Remove" on the spy: the player leaves the table's list. Nothing is
+    // deleted — their files move to destiny/removed/. A tracker still joined
+    // to the campaign comes back at its next contact (the player can Leave
+    // the table from their side).
+    if (parts.length === 4 && parts[3] === "remove" && req.method === "POST") {
+      if (!isSpyWrite(req)) return sendJson(res, req, { error: "local only" }, 403);
+      if (!destiny.has(pseudo)) return sendJson(res, req, { error: "no copy for this player" }, 404);
+      const moved = removeDestiny(pseudo);
+      return sendJson(res, req, { ok: true, moved });
     }
 
     if (parts.length === 4 && parts[3] === "sheet" && req.method === "POST") {
