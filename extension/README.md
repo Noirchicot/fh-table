@@ -40,3 +40,33 @@ revisions print an explicit `UPDATE ... supersedes ...` line.
   and `window.DM === true`.
 - Event contract: `fh-event/1`; machines read `intent`, while `display` remains
   a presentation fallback only.
+
+## Destiny tracker (players' Destiny Tracker on the FH site)
+
+Players open the tracker (`noirchicot.github.io/fh-phb/destiny/`), press
+**Join table**, and enter the campaign code and their pseudo. While
+`table-server.mjs` runs:
+
+- the tracker finds the table with **one read** of the Worker's `/table/:code`
+  (never a `list()`, never a write), then talks only to this Mac through the
+  tunnel;
+- when a player connects, their **mini Destiny sheet** is printed in the
+  AboveVTT log (once per 10 minutes, not on every reload), then **one line per
+  action** (Destiny die rolled, Points spent, Chaos, Awakening, Vibration cast…);
+- actions done while the table was closed are queued on the player's device and
+  sent at the next connection, marked "earlier, HH:MM";
+- the copy of every character is saved in `~/fh-archive/<CODE>/destiny/`
+  (`<pseudo>.json`, plus `actions-YYYY-MM.jsonl`). A different character sent
+  under the same pseudo never overwrites it silently: the old file is kept as
+  `<pseudo>.<date>.bak.json`.
+
+**Activity spy:** open `http://127.0.0.1:8791/spy` on the Mac. One card per
+player (Points, Score, dice, Vibrations, Exhaustion, online dot), the stream
+of actions, and per player **Send refresh** (offers the player the copy saved
+here; they confirm on their device at the tracker's next contact, within a
+minute while it is open) and **Sheet to log**. The spy and its buttons answer
+only to this Mac's own browser, never through the tunnel.
+
+Destiny events are published with mirroring **off**: they cost zero Cloudflare
+KV writes. After pulling this version, reload the unpacked extension in
+`chrome://extensions`.

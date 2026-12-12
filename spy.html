@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Destiny · Activity spy</title>
+<style>
+:root{--bg:#0d0b14;--panel:#16131f;--line:#2b2538;--ink:#e9e2d0;--dim:#9a90a8;--gold:#d8b25a;--gold-lo:#6e5a2c;--ember:#d0623e;--soul:#7fb4d8;--good:#6fbf7f;--bad:#d05a5a}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1200px 600px at 20% -10%,#231b33 0,var(--bg) 60%);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh}
+header{display:flex;align-items:center;gap:14px;padding:14px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:rgba(13,11,20,.92);backdrop-filter:blur(6px);z-index:2}
+h1{font:700 18px/1 Georgia,serif;letter-spacing:.06em;color:var(--gold);margin:0}
+.pill{font-size:12px;padding:3px 9px;border-radius:99px;border:1px solid var(--line);color:var(--dim)}
+.pill.ok{color:var(--good);border-color:#2f5a38}.pill.bad{color:var(--bad);border-color:#5a2f2f}
+.sp{flex:1}
+main{display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:18px;padding:18px 20px}
+@media (max-width:1000px){main{grid-template-columns:1fr}}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px;align-content:start}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.p-head{display:flex;gap:10px;align-items:center}
+.p-head img{width:44px;height:44px;border-radius:50%;object-fit:cover;box-shadow:0 0 0 1px var(--gold-lo)}
+.p-head b{font-size:15px}.p-head .sub{color:var(--dim);font-size:12px}
+.dot{width:9px;height:9px;border-radius:50%;background:#555;display:inline-block;margin-right:5px}
+.dot.on{background:var(--good);box-shadow:0 0 6px var(--good)}
+.nums{display:flex;gap:8px;margin:10px 0 6px}
+.nums div{flex:1;text-align:center;background:#1d1928;border-radius:8px;padding:6px 0}
+.nums b{display:block;font:700 20px/1.1 Georgia,serif;color:var(--gold)}
+.nums small{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.05em}
+.nums .temp b{color:var(--soul)}.nums .low b{color:var(--ember)}
+.dice{display:flex;gap:5px;margin:6px 0}
+.dice span{flex:1;text-align:center;border-radius:6px;padding:3px 0;font-size:12px;border:1px solid var(--gold-lo);color:var(--gold)}
+.dice span.off{opacity:.45;border-style:dashed;color:var(--dim)}
+.dice span.lock{opacity:.2}
+.vibs{margin:4px 0 0;padding:0;list-style:none;font-size:12.5px;color:var(--soul)}
+.meta{color:var(--dim);font-size:12px;margin-top:6px}
+.btns{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
+button{font:inherit;font-size:12.5px;cursor:pointer;border-radius:8px;border:1px solid var(--gold-lo);background:#221c2e;color:var(--ink);padding:6px 10px}
+button:hover{border-color:var(--gold)}
+button.gold{background:linear-gradient(#3a2f18,#2a2212);color:var(--gold)}
+button:disabled{opacity:.4;cursor:default}
+.pending{color:var(--gold);font-size:12px;margin-top:6px}
+.stream h2{font:700 13px/1 Georgia,serif;letter-spacing:.08em;text-transform:uppercase;color:var(--gold);margin:0 0 10px;display:flex;gap:8px;align-items:center}
+.stream select{font:inherit;font-size:12px;background:#1d1928;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:3px}
+.log{list-style:none;margin:0;padding:0;max-height:calc(100vh - 150px);overflow:auto}
+.log li{padding:6px 0;border-bottom:1px solid #211c2c;font-size:13px}
+.log time{color:var(--dim);font-size:11.5px;margin-right:6px}
+.log .who{color:var(--gold);margin-right:4px}
+.log li.loss .m{color:#e7b59f}.log li.gain .m{color:#b9e3c0}.log li.chaos .m{color:var(--ember)}.log li.awake .m{color:#f0d68a}.log li.vib .m{color:var(--soul)}
+.empty{color:var(--dim);padding:20px 0;text-align:center}
+.err{color:var(--bad)}
+</style>
+</head>
+<body>
+<header>
+  <h1>DESTINY · ACTIVITY SPY</h1>
+  <span id="code" class="pill">…</span>
+  <span id="bridge" class="pill">bridge …</span>
+  <span id="tunnel" class="pill">tunnel …</span>
+  <span class="sp"></span>
+  <span id="dir" class="pill" title="Where the copies are saved on this Mac"></span>
+</header>
+<main>
+  <section id="players" class="grid"><div class="empty">Waiting for the table server…</div></section>
+  <section class="card stream">
+    <h2>Actions <span class="sp"></span><select id="filter"><option value="">Everyone</option></select></h2>
+    <ul id="log" class="log"></ul>
+  </section>
+</main>
+<script>
+(function () {
+  "use strict";
+  var CODE = null, last = null, filter = "";
+  var SIDES = [4, 6, 8, 10, 12];
+  var THUMB = "https://noirchicot.github.io/fh-phb/assets/img/tarot/major/thumbs/";
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (m) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[m]; }); }
+  function hm(t) { var d = new Date(t); return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }); }
+  function ago(iso) {
+    if (!iso) return "never";
+    var s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+    if (s < 60) return "just now"; if (s < 3600) return Math.round(s / 60) + " min ago";
+    if (s < 86400) return Math.round(s / 3600) + " h ago";
+    return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  }
+  function call(method, path) {
+    return fetch(path, { method: method, headers: { "X-FH-Spy": "1" } }).then(function (r) { return r.json(); });
+  }
+
+  function playerCard(p) {
+    var s = p.sheet || {};
+    var dice = SIDES.map(function (sd, i) {
+      var held = s.dice && s.dice[i], open = i < (s.open || 0);
+      return '<span class="' + (held ? "" : open ? "off" : "off lock") + '">d' + sd + "</span>";
+    }).join("");
+    var vibs = (s.vibs || []).map(function (v) { return "<li>✧ " + esc(v.name) + " · VP " + esc(v.vp) + "</li>"; }).join("");
+    var ptsCls = s.points > s.score ? "temp" : s.points <= 1 ? "low" : "";
+    var pend = p.pendingRefresh ? '<div class="pending">Refresh sent ' + ago(p.pendingRefresh.at) + ", waiting for the tracker…</div>" : "";
+    var lastR = !p.pendingRefresh && p.lastRefresh ? '<div class="meta">Last refresh ' + esc(p.lastRefresh.outcome) + " " + ago(p.lastRefresh.at) + "</div>" : "";
+    return '<article class="card">' +
+      '<div class="p-head"><img alt="" src="' + THUMB + encodeURIComponent(s.arcana || "0") + '.jpg">' +
+      "<div><b>" + esc(s.name || p.pseudo) + '</b><div class="sub"><span class="dot' + (p.online ? " on" : "") + '"></span>' +
+      esc(p.pseudo) + " · " + esc(s.arcanaName || "") + " · Lv " + esc(s.level || "?") + " " + esc(s.species || "") + "</div></div></div>" +
+      '<div class="nums"><div class="' + ptsCls + '"><b>' + esc(s.points) + "</b><small>Points</small></div>" +
+      "<div><b>" + esc(s.score) + "</b><small>Score</small></div>" +
+      "<div><b>" + esc(s.poolUsed) + "/" + esc(s.pool) + "</b><small>Vib</small></div>" +
+      "<div" + (s.exhaustion ? ' class="low"' : "") + "><b>" + esc(s.exhaustion || 0) + "</b><small>Exh</small></div></div>" +
+      '<div class="dice">' + dice + "</div>" +
+      (vibs ? '<ul class="vibs">' + vibs + "</ul>" : "") +
+      '<div class="meta">Seen ' + ago(p.lastSeen) + " · saved " + ago(p.updatedAt) + "</div>" + pend + lastR +
+      '<div class="btns">' +
+      '<button class="gold" data-act="refresh" data-p="' + esc(p.pseudo) + '"' + (p.hasChar ? "" : " disabled") + ' title="Offer this player the copy saved on your Mac. They confirm on their device.">Send refresh</button>' +
+      (p.pendingRefresh ? '<button data-act="cancel" data-p="' + esc(p.pseudo) + '">Cancel refresh</button>' : "") +
+      '<button data-act="sheet" data-p="' + esc(p.pseudo) + '" title="Post the mini sheet in the AboveVTT log now">Sheet to log</button>' +
+      "</div></article>";
+  }
+
+  function render(d) {
+    $("code").textContent = "Campaign " + d.code;
+    $("bridge").textContent = d.bridge ? "log feed: " + d.bridge + " listening (AboveVTT bridge)" : "AboveVTT bridge not connected";
+    $("bridge").className = "pill " + (d.bridge ? "ok" : "bad");
+    $("tunnel").textContent = d.tunnel ? "players can reach the table" : "no tunnel";
+    $("tunnel").className = "pill " + (d.tunnel ? "ok" : "bad");
+    $("dir").textContent = d.dir;
+    $("players").innerHTML = d.players.length ? d.players.map(playerCard).join("") :
+      '<div class="empty">No player yet. In the tracker, each player opens <b>Table</b> and joins campaign <b>' + esc(d.code) + "</b> with their pseudo.</div>";
+    var sel = $("filter"), opts = '<option value="">Everyone</option>' + d.players.map(function (p) {
+      return '<option value="' + esc(p.pseudo) + '"' + (p.pseudo === filter ? " selected" : "") + ">" + esc((p.sheet && p.sheet.name) || p.pseudo) + "</option>";
+    }).join("");
+    if (sel.innerHTML !== opts) sel.innerHTML = opts;
+    var rows = d.actions.filter(function (a) { return !filter || a.pseudo === filter; }).slice().reverse();
+    $("log").innerHTML = rows.length ? rows.map(function (a) {
+      return '<li class="' + esc(a.k) + '"><time>' + hm(a.t) + '</time><span class="who">' + esc(a.name) + '</span><span class="m">' + esc(a.m) + "</span>" +
+        (a.points == null ? "" : ' <span class="meta">· ' + esc(a.points) + " pts</span>") + "</li>";
+    }).join("") : '<li class="empty">Nothing yet.</li>';
+  }
+
+  function poll() {
+    var p = CODE ? Promise.resolve(CODE) : fetch("/health").then(function (r) { return r.json(); }).then(function (h) { CODE = h.code; return CODE; });
+    p.then(function (code) { return fetch("/destiny/" + encodeURIComponent(code) + "?limit=300"); })
+      .then(function (r) { return r.json(); })
+      .then(function (d) { var key = JSON.stringify(d.players) + d.actions.length + d.bridge + d.tunnel; if (key !== last) { last = key; render(d); } })
+      .catch(function () { $("players").innerHTML = '<div class="empty err">The table server is not answering. Is <code>node table-server.mjs</code> still running?</div>'; last = null; })
+      .then(function () { setTimeout(poll, 2000); });
+  }
+
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest("button[data-act]"); if (!b || !CODE) return;
+    var base = "/destiny/" + encodeURIComponent(CODE) + "/" + encodeURIComponent(b.dataset.p);
+    b.disabled = true;
+    var req = b.dataset.act === "refresh" ? call("POST", base + "/refresh") : b.dataset.act === "cancel" ? call("DELETE", base + "/refresh") : call("POST", base + "/sheet");
+    req.then(function () { last = null; }).catch(function () {}).then(function () { b.disabled = false; });
+  });
+  $("filter").addEventListener("change", function (e) { filter = e.target.value; last = null; });
+  poll();
+})();
+</script>
+</body>
+</html>
