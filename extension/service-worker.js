@@ -70,16 +70,28 @@ const setStatus = async (status, error = "") => {
   await broadcast();
 };
 
-const probeMainWorld = () => ({
-  ready: !!(window.MB && typeof window.MB.inject_chat === "function"),
-  connected: !!(window.MB?.ws && window.MB.ws.readyState === 1),
-  dm: window.DM === true,
-});
+// AboveVTT 1.62 sends inject_chat through D&D Beyond's own message broker
+// (window.diceRoller.ddbDispatch) and no longer keeps window.MB.ws. Either
+// path counts as "connected"; the old one is kept for older AboveVTT builds.
+const probeMainWorld = () => {
+  const legacy = !!(window.MB?.ws && window.MB.ws.readyState === 1);
+  const ddb = !!(window.diceRoller && typeof window.diceRoller.ddbDispatch === "function");
+  const above = !!(window.MB?.abovews && window.MB.abovews.readyState === 1);
+  return {
+    ready: !!(window.MB && typeof window.MB.inject_chat === "function"),
+    connected: legacy || ddb || above,
+    dm: window.DM === true,
+    detail: `ws:${window.MB?.ws ? window.MB.ws.readyState : "none"} diceRoller:${window.diceRoller ? (typeof window.diceRoller.ddbDispatch) : "none"} abovews:${window.MB?.abovews ? window.MB.abovews.readyState : "none"}`,
+  };
+};
 
 const injectMainWorld = async (payload) => {
   if (!window.MB || typeof window.MB.inject_chat !== "function") return { ok: false, error: "AboveVTT message bridge is unavailable." };
   if (window.DM !== true) return { ok: false, error: "The open AboveVTT tab is not the DM table." };
-  if (!window.MB.ws || window.MB.ws.readyState !== 1) return { ok: false, error: "AboveVTT is visible but its game connection is offline." };
+  const legacyOpen = !!(window.MB.ws && window.MB.ws.readyState === 1);
+  const ddbBroker = !!(window.diceRoller && typeof window.diceRoller.ddbDispatch === "function");
+  const aboveOpen = !!(window.MB.abovews && window.MB.abovews.readyState === 1);
+  if (!legacyOpen && !ddbBroker && !aboveOpen) return { ok: false, error: "AboveVTT is visible but its game connection is offline." };
   try {
     // payload.inject carries whisper/sendTo/player/img always, and
     // rollType/rollTitle/result when the event's intent supports them
@@ -109,8 +121,8 @@ const findAboveVttTab = async () => {
         func: probeMainWorld,
       });
       probes.push({ tabId: tab.id, active: !!tab.active, ...(result?.[0]?.result || {}) });
-    } catch {
-      probes.push({ tabId: tab.id, active: !!tab.active, ready: false, connected: false, dm: false });
+    } catch (error) {
+      probes.push({ tabId: tab.id, active: !!tab.active, ready: false, connected: false, dm: false, detail: `cannot inspect the tab: ${error?.message || "unknown error"}` });
     }
   }
   return chooseAboveVttTab(probes);

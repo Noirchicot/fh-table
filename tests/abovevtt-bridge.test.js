@@ -165,3 +165,9 @@ test("the extension keeps its Manifest V3 worker alive with an application WebSo
   stop();
   assert.equal(cleared, 17);
 });
+
+test("a refused tab says which check failed", () => {
+  assert.match(chooseAboveVttTab([]).error, /No D&D Beyond campaign tab/);
+  assert.match(chooseAboveVttTab([{ tabId: 1, ready: true, dm: false, connected: true }]).error, /not the DM view/);
+  assert.match(chooseAboveVttTab([{ tabId: 1, ready: true, dm: true, connected: false, detail: "ws:none" }]).error, /game connection was not found \(ws:none\)/);
+});

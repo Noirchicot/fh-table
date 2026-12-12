@@ -167,6 +167,50 @@ export const injectionFields = (event) => {
   };
 };
 
+// ---------- Destiny tracker (fh-table destiny.mjs, display.schema fh-destiny/1) ----------
+// Two shapes: "sheet" (a player connected: their mini Destiny sheet) and
+// "action" (one journal line from the tracker). Both are resolved text the
+// tracker already computed; nothing here rolls or recomputes a rule.
+const SIDES = [4, 6, 8, 10, 12];
+
+const clock = (t) => {
+  const d = new Date(Number(t));
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+};
+
+export const isDestinyEvent = (event) => event?.display?.schema === "fh-destiny/1";
+
+export const destinyLines = (event) => {
+  const display = event.display || {};
+  const actor = text(event.actor?.character || event.actor?.pseudo, "Unknown actor");
+  if (display.kind === "sheet" && display.sheet && typeof display.sheet === "object") {
+    const s = display.sheet;
+    const score = number(s.score) ?? 0;
+    const points = number(s.points) ?? 0;
+    const open = number(s.open) ?? 0;
+    const held = Array.isArray(s.dice) ? s.dice : [];
+    const dice = SIDES.map((sd, i) => (i < open || held[i] ? `d${sd}${held[i] ? "●" : "○"}` : null)).filter(Boolean).join(" ");
+    const vibs = Array.isArray(s.vibs) ? s.vibs.slice(0, 8).map((v) => `${text(v?.name)} (VP ${number(v?.vp) ?? 0})`).filter(Boolean) : [];
+    const head = `✦ ${actor} — Destiny · ${text(s.arcanaName, "Arcana")} · Level ${number(s.level) ?? 1} ${text(s.species)}`.trim();
+    const rows = [
+      `Score ${score} · Points ${points}${points > score ? " (temporary)" : ""} · Potency ${number(s.potency) ?? 0}`,
+      `Dice ${dice || "none"}`,
+      `Vibrations ${number(s.poolUsed) ?? 0}/${number(s.pool) ?? 0}${vibs.length ? `: ${vibs.join(", ")}` : ""}`,
+    ];
+    if (number(s.exhaustion)) rows.push(`Exhaustion ${number(s.exhaustion)}`);
+    return { head, rows };
+  }
+  const a = display.action || {};
+  const m = text(a.m, text(display.parts?.[0]?.v, "Destiny action"));
+  const late = display.late ? ` (earlier, ${clock(a.t)})` : "";
+  const pts = number(a.points);
+  return { head: `${actor} — Destiny${late}`, rows: [`${m}${pts == null ? "" : ` · Points ${pts}`}`] };
+};
+
+export const destinyHtml = ({ head, rows }) =>
+  `<span><b>${escapeHtml(head)}</b>${rows.map((r) => `<br>${escapeHtml(r)}`).join("")}</span>`;
+
 const appendSeen = (ledger, id) => {
   const ids = ledger.seenIds.filter((known) => known !== id);
   ids.push(id);
@@ -191,6 +235,18 @@ export const planEvent = (rawLedger, event) => {
     return { action: "ignore", reason: "stale-revision", nextLedger: { ...ledger, seenIds } };
   }
 
+  if (isDestinyEvent(event)) {
+    const lines = destinyLines(event);
+    return {
+      action: "deliver",
+      revised: false,
+      message: [lines.head, ...lines.rows].join(" · "),
+      html: destinyHtml(lines),
+      inject: injectionFields(event),
+      nextLedger: { seenIds, rolls: ledger.rolls },
+    };
+  }
+
   const summary = summarizeEvent(event);
   const revised = !!previous;
   const message = revised
@@ -213,7 +269,19 @@ export const cleanCampaignCode = (value) => {
 
 export const chooseAboveVttTab = (probes) => {
   const ready = (Array.isArray(probes) ? probes : []).filter((probe) => probe?.ready && probe?.connected && probe?.dm);
-  if (!ready.length) return { ok: false, error: "No connected AboveVTT DM tab is available." };
+  if (!ready.length) {
+    // Say WHICH check failed on the best candidate, so a refusal can be fixed
+    // from the popup alone (AboveVTT changes its internals between versions).
+    const list = Array.isArray(probes) ? probes : [];
+    if (!list.length) return { ok: false, error: "No D&D Beyond campaign tab is open." };
+    const best = list.find((p) => p?.ready && p?.dm) || list.find((p) => p?.ready) || list[0];
+    const why = !best?.ready
+      ? `AboveVTT is not loaded in this tab (${best?.detail || "window.MB.inject_chat missing"})`
+      : !best?.dm
+        ? "this AboveVTT tab is not the DM view"
+        : `AboveVTT's game connection was not found (${best?.detail || "no detail"})`;
+    return { ok: false, error: `No connected AboveVTT DM tab: ${why}.` };
+  }
   if (ready.length === 1) return { ok: true, tabId: ready[0].tabId };
   const active = ready.filter((probe) => probe.active);
   if (active.length === 1) return { ok: true, tabId: active[0].tabId };

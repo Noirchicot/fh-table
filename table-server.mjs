@@ -48,6 +48,15 @@ import {
   attachActorAvatar,
 } from "./lib.mjs";
 import { encodeFrame, decodeFrames, handshakeResponse, OPCODE } from "./ws.mjs";
+import {
+  cleanDestinyPost,
+  destinyEvent,
+  publicPlayer,
+  makeSeenSet,
+  clampLimit,
+  MAX_DESTINY_BODY_BYTES,
+  SHEET_REPOST_MS,
+} from "./destiny.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -190,7 +199,10 @@ replayRecent();
 const sseClients = new Set();
 const wsClients = new Set(); // net.Socket, already upgraded
 
-const publish = (event) => {
+// `mirror: false` keeps an event off the cloud Worker entirely. Destiny
+// tracker events use it: every mirrored event is one KV write on the Worker's
+// free plan (1,000/day), and Destiny actions are far too chatty for that.
+const publish = (event, { mirror: mirrorIt = true } = {}) => {
   const seq = nextSeq();
   buffer.push({ seq, event });
   if (buffer.length > RING_MAX) buffer.shift();
@@ -214,7 +226,7 @@ const publish = (event) => {
     }
   }
 
-  if (MIRROR && GM_TOKEN) mirror(event);
+  if (mirrorIt && MIRROR && GM_TOKEN) mirror(event);
   return seq;
 };
 
@@ -443,6 +455,158 @@ const mirrorCharacterWrite = (url, body) => {
     printStatus();
   });
 };
+
+// ---------- Destiny tracker link (destiny.mjs) ----------
+// One JSON file per player under ARCHIVE_DIR/destiny/ — the DM's copy, the
+// one "Send refresh" hands back — plus a month-long JSONL of every action.
+// Same .tmp + rename() discipline as the character archive above. Nothing in
+// this section talks to the cloud Worker.
+const DESTINY_DIR = path.join(ARCHIVE_DIR, "destiny");
+const destiny = new Map(); // pseudo -> record
+const destinyActions = []; // newest last, for the spy page
+const DESTINY_RING_MAX = 1_000;
+const destinySeen = makeSeenSet();
+const destinyLimited = makeRateLimiter(120, 60_000);
+
+const destinyFile = (pseudo) => path.join(DESTINY_DIR, `${pseudo}.json`);
+const destinyActionsFile = (t = Date.now()) =>
+  path.join(DESTINY_DIR, `actions-${new Date(t).toISOString().slice(0, 7)}.jsonl`);
+
+const writeDestiny = (record) => {
+  fs.mkdirSync(DESTINY_DIR, { recursive: true });
+  const file = destinyFile(record.pseudo);
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(record, null, 1));
+  fs.renameSync(`${file}.tmp`, file);
+};
+
+// A tracker that lost its data and starts a NEW character under the same
+// pseudo must never silently replace the DM's copy: the old file is kept
+// beside it first (the tracker also asks the player before it overwrites).
+const backupDestiny = (record) => {
+  try {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    fs.copyFileSync(destinyFile(record.pseudo), path.join(DESTINY_DIR, `${record.pseudo}.${stamp}.bak.json`));
+  } catch (err) {
+    log(`could not back up Destiny copy of "${record.pseudo}": ${err.message}`, "warn");
+  }
+};
+
+const loadDestiny = () => {
+  if (!fs.existsSync(DESTINY_DIR)) return;
+  for (const name of fs.readdirSync(DESTINY_DIR)) {
+    if (!name.endsWith(".json") || name.endsWith(".bak.json")) continue;
+    try {
+      const record = JSON.parse(fs.readFileSync(path.join(DESTINY_DIR, name), "utf8"));
+      const pseudo = cleanPseudo(record?.pseudo);
+      if (pseudo) destiny.set(pseudo, record);
+    } catch {
+      log(`Destiny file ${name} is unreadable, skipping`, "warn");
+    }
+  }
+  // Recent action ids, so a tracker that resends after a lost answer is not
+  // printed twice in the AboveVTT log; the tail also seeds the spy stream.
+  for (const file of [destinyActionsFile(Date.now() - 20 * 86_400_000), destinyActionsFile()]) {
+    if (!fs.existsSync(file)) continue;
+    for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const row = JSON.parse(line);
+        if (row?.id && !destinySeen.has(row.key)) {
+          destinySeen.add(row.key);
+          destinyActions.push(row);
+        }
+      } catch {
+        /* torn last line from a crash */
+      }
+    }
+  }
+  destinyActions.sort((a, b) => a.t - b.t);
+  destinyActions.splice(0, Math.max(0, destinyActions.length - DESTINY_RING_MAX));
+  if (destiny.size) log(`Destiny: ${destiny.size} player copy(ies) on disk in ${DESTINY_DIR}`);
+};
+
+const publishSheet = (record, now = Date.now()) => {
+  if (!record.sheet) return;
+  publish(destinyEvent({ code: CODE, pseudo: record.pseudo, sheet: record.sheet, kind: "sheet", now }), { mirror: false });
+  record.lastSheetPostAt = new Date(now).toISOString();
+};
+
+const handleDestinyPost = (pseudo, post, now = Date.now()) => {
+  let record = destiny.get(pseudo);
+  const fresh = !record;
+  if (!record) record = { pseudo, campaign: CODE, createdAt: new Date(now).toISOString() };
+  const nowIso = new Date(now).toISOString();
+  record.lastSeen = nowIso;
+  if (post.client) record.client = post.client;
+
+  if (post.kind === "refresh-applied" || post.kind === "refresh-declined") {
+    if (record.pendingRefresh && record.pendingRefresh.id === post.refreshId) {
+      record.lastRefresh = { id: post.refreshId, at: nowIso, outcome: post.kind === "refresh-applied" ? "applied" : "declined" };
+      delete record.pendingRefresh;
+      log(`Destiny: ${pseudo} ${record.lastRefresh.outcome} the refresh`);
+    }
+  }
+
+  if (post.char) {
+    if (record.char?.id && post.char.id && record.char.id !== post.char.id && !fresh) {
+      backupDestiny(record);
+      log(`Destiny: ${pseudo} now sends a different character — the previous copy was kept as a .bak.json`, "warn");
+    }
+    record.char = post.char;
+  }
+  if (post.sheet) {
+    record.sheet = post.sheet;
+    record.updatedAt = nowIso;
+  }
+
+  let added = 0;
+  const lines = [];
+  for (const action of post.actions) {
+    const key = `${pseudo}|${action.id}`;
+    if (destinySeen.has(key)) continue;
+    destinySeen.add(key);
+    const row = { key, id: action.id, pseudo, name: record.sheet?.name || pseudo, t: action.t, m: action.m, k: action.k, points: action.points, at: nowIso };
+    destinyActions.push(row);
+    lines.push(JSON.stringify(row));
+    publish(destinyEvent({ code: CODE, pseudo, sheet: record.sheet, kind: "action", action, now }), { mirror: false });
+    added += 1;
+  }
+  if (destinyActions.length > DESTINY_RING_MAX) destinyActions.splice(0, destinyActions.length - DESTINY_RING_MAX);
+  if (lines.length) {
+    fs.mkdirSync(DESTINY_DIR, { recursive: true });
+    fs.appendFileSync(destinyActionsFile(now), `${lines.join("\n")}\n`);
+  }
+
+  // The mini sheet pops into the AboveVTT log when a player connects —
+  // not on every reload: a second hello within 10 minutes posts nothing.
+  if (post.kind === "hello" && record.sheet) {
+    const last = record.lastSheetPostAt ? Date.parse(record.lastSheetPostAt) : 0;
+    if (now - last > SHEET_REPOST_MS) publishSheet(record, now);
+  }
+
+  destiny.set(pseudo, record);
+  if (post.kind !== "ping" || fresh) writeDestiny(record);
+  if (post.kind === "hello") log(`Destiny: ${record.sheet?.name || pseudo} (${pseudo}) connected`);
+  const refresh = record.pendingRefresh
+    ? { id: record.pendingRefresh.id, at: record.pendingRefresh.at, char: record.pendingRefresh.char, sheet: record.pendingRefresh.sheet }
+    : null;
+  return { ok: true, added, refresh };
+};
+
+// The spy page and its controls are for the DM's own browser only. A request
+// that came through the tunnel carries Cloudflare's headers and the tunnel's
+// hostname; one from another web page carries a foreign Origin. Both are refused.
+const isLocalRequest = (req) => {
+  if (req.headers["cf-ray"] || req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"]) return false;
+  const addr = req.socket.remoteAddress || "";
+  if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(addr)) return false;
+  const hostOk = new RegExp(`^(127\\.0\\.0\\.1|localhost):${PORT}$`);
+  if (!hostOk.test(req.headers.host || "")) return false;
+  const origin = req.headers.origin;
+  if (origin && !new RegExp(`^http://(127\\.0\\.0\\.1|localhost):${PORT}$`).test(origin)) return false;
+  return true;
+};
+const isSpyWrite = (req) => isLocalRequest(req) && req.headers["x-fh-spy"] === "1";
 
 // ---------- Cloudflare Tunnel (plan §12.2) ----------
 // An HTTPS page cannot fetch http:// — this tunnel is not an optimization,
@@ -741,6 +905,103 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
+  // ---------- DM activity spy (local only) ----------
+  if (parts.length === 1 && parts[0] === "spy" && req.method === "GET") {
+    if (!isLocalRequest(req)) return sendJson(res, req, { error: "the spy page is only served on this Mac" }, 403);
+    try {
+      const html = fs.readFileSync(path.join(__dirname, "spy.html"), "utf8");
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(html);
+    } catch {
+      return sendJson(res, req, { error: "spy.html is missing" }, 500);
+    }
+  }
+
+  // ---------- /destiny/:code[/:pseudo[/refresh|/sheet]] (Destiny tracker) ----------
+  if (parts[0] === "destiny" && parts[1]) {
+    if (parts[1] !== CODE) return sendJson(res, req, { error: "unknown campaign code" }, 403);
+
+    if (parts.length === 2 && req.method === "GET") {
+      if (!isLocalRequest(req)) return sendJson(res, req, { error: "local only" }, 403);
+      const now = Date.now();
+      const limit = clampLimit(u.searchParams.get("limit"));
+      return sendJson(res, req, {
+        code: CODE,
+        dir: DESTINY_DIR,
+        now: new Date(now).toISOString(),
+        bridge: wsClients.size,
+        tunnel: tunnelUrl,
+        players: [...destiny.values()]
+          .map((r) => publicPlayer(r, now, r.pendingRefresh))
+          .sort((a, b) => String(a.sheet?.name || a.pseudo).localeCompare(String(b.sheet?.name || b.pseudo))),
+        actions: destinyActions.slice(-limit).map(({ key, ...row }) => row),
+      });
+    }
+
+    let pseudo = null;
+    try {
+      pseudo = cleanPseudo(parts[2] ? decodeURIComponent(parts[2]) : "");
+    } catch {
+      /* malformed %-escape: treated as an invalid pseudo below */
+    }
+    if (!pseudo) return sendJson(res, req, { error: "invalid pseudo" }, 400);
+
+    if (parts.length === 3 && req.method === "GET") {
+      const record = destiny.get(pseudo);
+      if (!record) return sendJson(res, req, { found: false });
+      return sendJson(res, req, {
+        found: true,
+        sheet: record.sheet || null,
+        char: record.char || null,
+        updatedAt: record.updatedAt || null,
+        refresh: record.pendingRefresh ? { id: record.pendingRefresh.id, at: record.pendingRefresh.at, char: record.pendingRefresh.char, sheet: record.pendingRefresh.sheet } : null,
+      });
+    }
+
+    if (parts.length === 3 && req.method === "POST") {
+      if (destinyLimited(`${clientIp(req)}|${pseudo}`)) return sendJson(res, req, { error: "too many Destiny posts — slow down" }, 429);
+      let raw;
+      try {
+        raw = await readBody(req, MAX_DESTINY_BODY_BYTES);
+      } catch {
+        return sendJson(res, req, { error: "body too large" }, 413);
+      }
+      let body;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        return sendJson(res, req, { error: "invalid JSON" }, 400);
+      }
+      const post = cleanDestinyPost(body);
+      if (!post) return sendJson(res, req, { error: "invalid Destiny post" }, 400);
+      return sendJson(res, req, handleDestinyPost(pseudo, post));
+    }
+
+    if (parts.length === 4 && parts[3] === "refresh" && (req.method === "POST" || req.method === "DELETE")) {
+      if (!isSpyWrite(req)) return sendJson(res, req, { error: "local only" }, 403);
+      const record = destiny.get(pseudo);
+      if (!record) return sendJson(res, req, { error: "no copy for this player" }, 404);
+      if (req.method === "DELETE") {
+        delete record.pendingRefresh;
+      } else {
+        if (!record.char) return sendJson(res, req, { error: "no saved character to send" }, 409);
+        record.pendingRefresh = { id: crypto.randomUUID(), at: new Date().toISOString(), char: record.char, sheet: record.sheet || null };
+        log(`Destiny: refresh queued for ${pseudo} — delivered at the tracker's next contact (≤ 1 min while open)`);
+      }
+      writeDestiny(record);
+      return sendJson(res, req, { ok: true, pendingRefresh: record.pendingRefresh ? { id: record.pendingRefresh.id, at: record.pendingRefresh.at } : null });
+    }
+
+    if (parts.length === 4 && parts[3] === "sheet" && req.method === "POST") {
+      if (!isSpyWrite(req)) return sendJson(res, req, { error: "local only" }, 403);
+      const record = destiny.get(pseudo);
+      if (!record?.sheet) return sendJson(res, req, { error: "no sheet for this player" }, 404);
+      publishSheet(record);
+      writeDestiny(record);
+      return sendJson(res, req, { ok: true });
+    }
+  }
+
   return sendJson(res, req, { error: "not found" }, 404);
 });
 
@@ -848,6 +1109,7 @@ server.on("error", (err) => {
 const startServer = () => {
   server.listen(PORT, "127.0.0.1", () => {
     log(`listening on http://127.0.0.1:${PORT} (loopback only)`);
+    log(`activity spy: http://127.0.0.1:${PORT}/spy`);
     printStatus();
     if (TUNNEL) {
       startTunnel();
@@ -877,6 +1139,7 @@ const startServer = () => {
 // or empty archive. --no-mirror is the explicit, loud opt-out for local dev
 // without a Worker to talk to.
 loadArchiveFromDisk();
+loadDestiny();
 if (MIRROR) {
   syncArchiveFromCloud()
     .then(() => {
