@@ -208,8 +208,67 @@ export const destinyLines = (event) => {
   return { head: `${actor} — Destiny${late}`, rows: [`${m}${pts == null ? "" : ` · Points ${pts}`}`] };
 };
 
+// AboveVTT turns any dice notation it finds in a game-log line into a roll
+// button ("d6", "+2", "1d10"…) — its scanner (CoreFunctions.js
+// should_roll_scan_text, AboveVTT 1.61 and later) skips text inside an element
+// with this class. So every Destiny line is shielded, and only a card's real
+// rolls, written [[2d10]] by the tracker, are left bare to become buttons.
+export const AVTT_IGNORE = "ignore-abovevtt-formating";
+const escRaw = (t) => String(t).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+const shield = (t) => (t ? `<span class="${AVTT_IGNORE}">${escRaw(t)}</span>` : ""); // keeps the spaces around a roll
+export const rollRuns = (t) =>
+  String(t ?? "")
+    .split(/\[\[([^\]]{1,40})\]\]/)
+    .map((part, i) => (i % 2 ? (/^\d*d\d+(\s*[+-]\s*\d+)?$/.test(part.trim()) ? escapeHtml(part.trim()) : shield(part)) : shield(part)))
+    .join("");
+
 export const destinyHtml = ({ head, rows }) =>
-  `<span><b>${escapeHtml(head)}</b>${rows.map((r) => `<br>${escapeHtml(r)}`).join("")}</span>`;
+  `<span class="${AVTT_IGNORE}"><b>${escapeHtml(head)}</b>${rows.map((r) => `<br>${escapeHtml(r)}`).join("")}</span>`;
+
+// A spell-style card (Vibration, Arcana power), styled inline: AboveVTT's
+// sanitizer keeps class and style and allows div/table/p/b/em/span.
+export const destinyCardHtml = (card) => {
+  const c = card || {};
+  const acc = c.kind === "power" ? "#8a6a2a" : "#5b3fa3";
+  const head =
+    `<div class="${AVTT_IGNORE}" style="border-bottom:1px solid ${acc}55;padding-bottom:3px;margin-bottom:4px">` +
+    `<b style="color:${acc};font-size:15px">${escapeHtml(text(c.title))}</b>` +
+    (c.sub || c.arcana ? `<br><em style="color:#6b6255;font-size:12px">${escapeHtml([c.sub, c.arcana].filter(Boolean).join(" · "))}</em>` : "") +
+    `</div>`;
+  const fields = Array.isArray(c.fields) ? c.fields : [];
+  const pairs = [];
+  for (let i = 0; i < fields.length; i += 2) pairs.push(fields.slice(i, i + 2));
+  const grid = pairs.length
+    ? `<table class="${AVTT_IGNORE}" style="border-collapse:collapse;font-size:12px;margin:2px 0 4px;width:100%">` +
+      pairs
+        .map(
+          (row) =>
+            `<tr>${row
+              .map(
+                (f) =>
+                  `<td style="padding:1px 6px 1px 0;vertical-align:top"><span style="color:#8a7d66;font-size:10px">${escapeHtml(text(f[0]).toUpperCase())}</span><br><b>${escapeHtml(text(f[1]))}</b></td>`,
+              )
+              .join("")}</tr>`,
+        )
+        .join("") +
+      `</table>`
+    : "";
+  const body = String(c.text || "")
+    .split(/\n\n+/)
+    .filter((p) => p.trim())
+    .map((p) => `<p style="margin:0 0 4px">${rollRuns(p)}</p>`)
+    .join("");
+  const table = Array.isArray(c.table) && c.table.length
+    ? `<table style="border-collapse:collapse;font-size:12px;margin:0 0 4px">` +
+      c.table.map((r) => `<tr><td style="padding:0 10px 0 0">${shield(text(r[0]))}</td><td>${rollRuns(`[[${text(r[1])}]]`)}</td></tr>`).join("") +
+      `</table>`
+    : "";
+  const note = c.note ? `<p style="margin:0 0 4px;font-style:italic">${rollRuns(c.note)}</p>` : "";
+  const foot = c.foot
+    ? `<div class="${AVTT_IGNORE}" style="color:#6b6255;font-size:11px;border-top:1px solid ${acc}33;padding-top:3px">${escapeHtml(c.foot)}</div>`
+    : "";
+  return `<div style="border-left:3px solid ${acc};padding-left:7px">${head}${grid}${body}${table}${note}${foot}</div>`;
+};
 
 const appendSeen = (ledger, id) => {
   const ids = ledger.seenIds.filter((known) => known !== id);
@@ -233,6 +292,18 @@ export const planEvent = (rawLedger, event) => {
   const seenIds = appendSeen(ledger, id);
   if (previous && rev <= previous.rev) {
     return { action: "ignore", reason: "stale-revision", nextLedger: { ...ledger, seenIds } };
+  }
+
+  if (isDestinyEvent(event) && event.display?.kind === "card" && event.display.card) {
+    const card = event.display.card;
+    return {
+      action: "deliver",
+      revised: false,
+      message: [text(card.title), text(card.sub)].filter(Boolean).join(" · "),
+      html: destinyCardHtml(card),
+      inject: injectionFields(event),
+      nextLedger: { seenIds, rolls: ledger.rolls },
+    };
   }
 
   if (isDestinyEvent(event)) {

@@ -54,6 +54,12 @@ Players open the tracker (`noirchicot.github.io/fh-phb/destiny/`), press
 - when a player connects, their **mini Destiny sheet** is printed in the
   AboveVTT log (once per 10 minutes, not on every reload), then **one line per
   action** (Destiny die rolled, Points spent, Chaos, Awakening, Vibration cast…);
+- **Send to game log** on a Vibration or an Arcana power in the tracker prints
+  it as a spell-style card (casting time, range, duration, text). Casting a
+  Vibration prints its card by itself. Only real rolls (the `2d10` of the
+  damage) stay clickable roll buttons in AboveVTT: every other number is
+  wrapped in AboveVTT's own `ignore-abovevtt-formating` class, which its dice
+  scanner skips (AboveVTT 1.61 and later);
 - actions done while the table was closed are queued on the player's device and
   sent at the next connection, marked "earlier, HH:MM";
 - the copy of every character is saved in `~/fh-archive/<CODE>/destiny/`
@@ -65,7 +71,10 @@ Players open the tracker (`noirchicot.github.io/fh-phb/destiny/`), press
 player (Points, Score, dice, Vibrations, Exhaustion, online dot), the stream
 of actions, and per player **Send refresh** (offers the player the copy saved
 here; they confirm on their device at the tracker's next contact, within a
-minute while it is open) and **Sheet to log**. The spy and its buttons answer
+minute while it is open), **Sheet to log**, and **Remove** (click twice): the
+player leaves the list and their files move to `destiny/removed/` — nothing is
+deleted, and a player whose tracker is still joined comes back at their next
+action. The spy and its buttons answer
 only to this Mac's own browser, never through the tunnel.
 
 Destiny events are published with mirroring **off**: they cost zero Cloudflare

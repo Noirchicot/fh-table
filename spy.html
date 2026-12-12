@@ -45,7 +45,8 @@ button:disabled{opacity:.4;cursor:default}
 .log li{padding:6px 0;border-bottom:1px solid #211c2c;font-size:13px}
 .log time{color:var(--dim);font-size:11.5px;margin-right:6px}
 .log .who{color:var(--gold);margin-right:4px}
-.log li.loss .m{color:#e7b59f}.log li.gain .m{color:#b9e3c0}.log li.chaos .m{color:var(--ember)}.log li.awake .m{color:#f0d68a}.log li.vib .m{color:var(--soul)}
+.log li.loss .m{color:#e7b59f}.log li.gain .m{color:#b9e3c0}.log li.chaos .m{color:var(--ember)}.log li.awake .m{color:#f0d68a}.log li.vib .m{color:var(--soul)}.log li.card .m{color:#c9a2ff}
+button.rm{border-color:rgba(255,107,107,.45);color:#ffb0b0}button.rm.armed{background:#5a1d1d;color:#fff}
 .empty{color:var(--dim);padding:20px 0;text-align:center}
 .err{color:var(--bad)}
 </style>
@@ -111,6 +112,7 @@ button:disabled{opacity:.4;cursor:default}
       '<button class="gold" data-act="refresh" data-p="' + esc(p.pseudo) + '"' + (p.hasChar ? "" : " disabled") + ' title="Offer this player the copy saved on your Mac. They confirm on their device.">Send refresh</button>' +
       (p.pendingRefresh ? '<button data-act="cancel" data-p="' + esc(p.pseudo) + '">Cancel refresh</button>' : "") +
       '<button data-act="sheet" data-p="' + esc(p.pseudo) + '" title="Post the mini sheet in the AboveVTT log now">Sheet to log</button>' +
+      '<button class="rm" data-act="remove" data-p="' + esc(p.pseudo) + '" title="Take this player off the list. Nothing is deleted: the saved copy moves to destiny/removed/ on your Mac. A player still joined comes back at their next action.">Remove</button>' +
       "</div></article>";
   }
 
@@ -147,8 +149,14 @@ button:disabled{opacity:.4;cursor:default}
   document.addEventListener("click", function (e) {
     var b = e.target.closest("button[data-act]"); if (!b || !CODE) return;
     var base = "/destiny/" + encodeURIComponent(CODE) + "/" + encodeURIComponent(b.dataset.p);
+    // Remove asks twice: the first click arms the button for 4 seconds.
+    if (b.dataset.act === "remove" && !b.dataset.armed) {
+      b.dataset.armed = "1"; b.textContent = "Click again to remove"; b.classList.add("armed");
+      setTimeout(function () { delete b.dataset.armed; b.textContent = "Remove"; b.classList.remove("armed"); }, 4000);
+      return;
+    }
     b.disabled = true;
-    var req = b.dataset.act === "refresh" ? call("POST", base + "/refresh") : b.dataset.act === "cancel" ? call("DELETE", base + "/refresh") : call("POST", base + "/sheet");
+    var req = b.dataset.act === "refresh" ? call("POST", base + "/refresh") : b.dataset.act === "cancel" ? call("DELETE", base + "/refresh") : b.dataset.act === "remove" ? call("POST", base + "/remove") : call("POST", base + "/sheet");
     req.then(function () { last = null; }).catch(function () {}).then(function () { b.disabled = false; });
   });
   $("filter").addEventListener("change", function (e) { filter = e.target.value; last = null; });
