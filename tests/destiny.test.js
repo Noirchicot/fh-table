@@ -369,3 +369,26 @@ test("the spy and its controls refuse anything that did not come from this Mac's
     fs.rmSync(t.archiveDir, { recursive: true, force: true });
   }
 });
+
+test("areas are rewritten into AboveVTT's AoE grammar and left bare; the rest stays shielded", () => {
+  const S = '<span class="ignore-abovevtt-formating">';
+  assert.equal(rollRuns("in a 20 ft. cube"), `${S}in a </span>20-foot Cube`);
+  assert.equal(rollRuns("a 15-ft cone of [[3d6]] cold"), `${S}a </span>15-foot Cone${S} of </span>3d6${S} cold</span>`);
+  assert.match(rollRuns("a 60-foot-long, 5-foot-wide line"), /<\/span>60-foot-long, 5-foot-wide Line$/);
+  assert.match(rollRuns("a 10-foot-radius, 40-foot-high cylinder"), /<\/span>10-foot-radius, 40-foot-high Cylinder$/);
+  assert.match(rollRuns("a 20-foot-radius sphere"), /<\/span>20-foot-radius Sphere$/);
+  // AboveVTT has no Emanation template: in the text it keeps its words, shielded
+  assert.equal(rollRuns("a 10-ft emanation"), `${S}a 10-ft emanation</span>`);
+  // a bare range is not an area
+  assert.equal(rollRuns("within 60 feet"), `${S}within 60 feet</span>`);
+});
+
+test("a card's Range/Area field gets an AoE button, coloured by its damage type", () => {
+  const html = destinyCardHtml(vibCard({ fields: [["Range/Area", "Self (10-foot radius)"], ["Damage/Effect", "Fire"]] }));
+  assert.match(html, /\(<\/span>10-foot-radius Sphere<span class="ignore-abovevtt-formating">\)<\/span><\/b><span class="ignore-abovevtt-formating" style="display:none"> Fire damage<\/span><\/p>/);
+  const em = destinyCardHtml(vibCard({ fields: [["Range/Area", "Self (10-ft emanation)"]] }));
+  assert.match(em, /<\/span>10-foot-radius Sphere<span/);
+  assert.doesNotMatch(em, /display:none/);
+  // a plain range stays plain, shielded
+  assert.match(destinyCardHtml(vibCard()), /<b><span class="ignore-abovevtt-formating">120 feet<\/span><\/b>/);
+});
