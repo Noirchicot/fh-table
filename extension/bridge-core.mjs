@@ -224,9 +224,10 @@ const shield = (t) => (t ? `<span class="${AVTT_IGNORE}">${escRaw(t)}</span>` : 
 // by the damage type named later in the same paragraph. Cards write areas
 // loosely ("20 ft. cube", "15-ft cone"), so each one is rewritten into that
 // grammar and left bare; everything around it stays shielded. AboveVTT has
-// no Emanation template: in a card's Range/Area field an emanation or a bare
-// radius ("Self (10-foot radius)") becomes a Sphere, which it centres on the
-// selected token. In the spell text an emanation keeps its words.
+// no Emanation template, so an emanation (or an aura) becomes a Sphere of that radius,
+// which it centres on the selected token. A bare radius ("sheds Dim Light in
+// a 10-foot radius") is not an area and stays text. The Range/Area field
+// stays plain: the button sits in the text.
 const FT = String.raw`(\d{1,3})[\s-]?(?:foot|feet|ft\.?)`;
 const cap = (w) => w[0].toUpperCase() + w.slice(1).toLowerCase();
 const AREA_RULES = [
@@ -234,11 +235,7 @@ const AREA_RULES = [
   [new RegExp(String.raw`\b${FT}[\s-]radius,?\s+${FT}[\s-]high\s+cylinder\b`, "i"), (m) => `${m[1]}-foot-radius, ${m[2]}-foot-high Cylinder`],
   [new RegExp(String.raw`\b${FT}[\s-]radius\s+(sphere|cylinder)\b`, "i"), (m) => `${m[1]}-foot-radius ${cap(m[2])}`],
   [new RegExp(String.raw`\b${FT}\s*-?\s*(cube|cone|line|sphere)\b`, "i"), (m) => `${m[1]}-foot ${cap(m[2])}`],
-];
-const FIELD_AREA_RULES = [
-  ...AREA_RULES,
-  [new RegExp(String.raw`\b${FT}[\s-]radius\b(?![,\s-]*\d)(?!\s*(?:sphere|cylinder)\b)`, "i"), (m) => `${m[1]}-foot-radius Sphere`],
-  [new RegExp(String.raw`\b${FT}\s*-?\s*emanation\b`, "i"), (m) => `${m[1]}-foot-radius Sphere`],
+  [new RegExp(String.raw`\b${FT}\s*-?\s*(?:emanation|aura)\b`, "i"), (m) => `${m[1]}-foot-radius Sphere`],
 ];
 const areaRuns = (t, rules = AREA_RULES) => {
   let rest = String(t ?? "");
@@ -253,16 +250,6 @@ const areaRuns = (t, rules = AREA_RULES) => {
     out += shield(rest.slice(0, best.m.index)) + escapeHtml(best.fmt(best.m));
     rest = rest.slice(best.m.index + best.m[0].length);
   }
-};
-export const fieldRuns = (t) => areaRuns(t, FIELD_AREA_RULES);
-// The first area of a text, in AboveVTT's grammar ("" when it has none).
-const firstArea = (t) => {
-  let best = null;
-  for (const [re, fmt] of AREA_RULES) {
-    const m = re.exec(String(t ?? "").replace(/\[\[[^\]]*\]\]/g, " "));
-    if (m && (!best || m.index < best.m.index)) best = { m, fmt };
-  }
-  return best ? best.fmt(best.m) : "";
 };
 
 export const rollRuns = (t) =>
@@ -288,23 +275,11 @@ export const destinyCardHtml = (card) => {
   const fields = Array.isArray(c.fields) ? c.fields : [];
   const pairs = [];
   for (let i = 0; i < fields.length; i += 2) pairs.push(fields.slice(i, i + 2));
-  // The damage type, so an area button in the Range/Area field gets its colour
-  // too (AboveVTT reads "<type> damage" in the rest of the paragraph).
+  // Fields are headings: plain, shielded. An area's template button lives in
+  // the spell text, where the card names the area.
+  const value = (f) => `<b>${shield(text(f[1]))}</b>`;
   const dmg = fields.find((f) => /damage/i.test(text(f[0])))?.[1];
   const dmgType = DAMAGE_TYPES.find((d) => new RegExp(`\\b${d}\\b`, "i").test(text(dmg)));
-  const hint = dmgType ? `<span class="${AVTT_IGNORE}" style="display:none"> ${dmgType} damage</span>` : "";
-  // A Range/Area that names only a range ("150 feet") borrows the first area
-  // of the spell text, so the template button is always in the same place.
-  // AboveVTT labels its button with the phrase it parsed, so the label is the
-  // full "20-foot-radius Sphere", not a shorter one.
-  const textArea = firstArea(c.text);
-  const value = (f) => {
-    const v = text(f[1]);
-    if (!/area/i.test(text(f[0]))) return `<b>${shield(v)}</b>`;
-    if (fieldRuns(v) !== shield(v)) return `<p style="margin:0"><b>${fieldRuns(v)}</b>${hint}</p>`;
-    if (textArea) return `<p style="margin:0"><b>${shield(`${v} · `)}${escapeHtml(textArea)}</b>${hint}</p>`;
-    return `<b>${shield(v)}</b>`;
-  };
   const grid = pairs.length
     ? `<table style="border-collapse:collapse;font-size:12px;margin:2px 0 4px;width:100%">` +
       pairs
@@ -323,7 +298,17 @@ export const destinyCardHtml = (card) => {
   const body = String(c.text || "")
     .split(/\n\n+/)
     .filter((p) => p.trim())
-    .map((p) => `<p style="margin:0 0 4px">${rollRuns(p)}</p>`)
+    .map((p) => {
+      const runs = rollRuns(p);
+      // AboveVTT colours a template by the "<type> damage" that follows it in
+      // the paragraph; a card that only says "fire and radiant" gets the
+      // type from its Damage/Effect field, as hidden text after the area.
+      const area = runs.split(/<span[^>]*>.*?<\/span>/).some((bare) => /-foot/.test(bare));
+      const hint = area && dmgType && !/\b[a-z]+\s+damage\b/i.test(p)
+        ? `<span class="${AVTT_IGNORE}" style="display:none"> ${dmgType} damage</span>`
+        : "";
+      return `<p style="margin:0 0 4px">${runs}${hint}</p>`;
+    })
     .join("");
   const table = Array.isArray(c.table) && c.table.length
     ? `<table style="border-collapse:collapse;font-size:12px;margin:0 0 4px">` +
