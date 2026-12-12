@@ -118,8 +118,9 @@ button:disabled{opacity:.4;cursor:default}
     $("code").textContent = "Campaign " + d.code;
     $("bridge").textContent = d.bridge ? "log feed: " + d.bridge + " listening (AboveVTT bridge)" : "AboveVTT bridge not connected";
     $("bridge").className = "pill " + (d.bridge ? "ok" : "bad");
-    $("tunnel").textContent = d.tunnel ? "players can reach the table" : "no tunnel";
-    $("tunnel").className = "pill " + (d.tunnel ? "ok" : "bad");
+    var tOk = d.tunnel && d.tunnelReachable !== false;
+    $("tunnel").textContent = !d.tunnel ? "no tunnel: players cannot connect" : d.tunnelReachable === false ? "tunnel not answering: restarting it" : d.tunnelReachable ? "players can reach the table" : "tunnel starting…";
+    $("tunnel").className = "pill " + (tOk ? "ok" : "bad");
     $("dir").textContent = d.dir;
     $("players").innerHTML = d.players.length ? d.players.map(playerCard).join("") :
       '<div class="empty">No player yet. In the tracker, each player opens <b>Table</b> and joins campaign <b>' + esc(d.code) + "</b> with their pseudo.</div>";
@@ -138,7 +139,7 @@ button:disabled{opacity:.4;cursor:default}
     var p = CODE ? Promise.resolve(CODE) : fetch("/health").then(function (r) { return r.json(); }).then(function (h) { CODE = h.code; return CODE; });
     p.then(function (code) { return fetch("/destiny/" + encodeURIComponent(code) + "?limit=300"); })
       .then(function (r) { return r.json(); })
-      .then(function (d) { var key = JSON.stringify(d.players) + d.actions.length + d.bridge + d.tunnel; if (key !== last) { last = key; render(d); } })
+      .then(function (d) { var key = JSON.stringify(d.players) + d.actions.length + d.bridge + d.tunnel + d.tunnelReachable; if (key !== last) { last = key; render(d); } })
       .catch(function () { $("players").innerHTML = '<div class="empty err">The table server is not answering. Is <code>node table-server.mjs</code> still running?</div>'; last = null; })
       .then(function () { setTimeout(poll, 2000); });
   }

@@ -124,6 +124,7 @@ let heartbeatOk = null; // null = not yet attempted
 const printStatus = () => {
   const statusBits = [];
   if (TUNNEL && !tunnelHealthy) statusBits.push(color(31, "tunnel DOWN"));
+  else if (TUNNEL && tunnelReachable === false) statusBits.push(color(31, "tunnel NOT ANSWERING"));
   statusBits.push(`${wsClients.size + sseClients.size} connected`);
   statusBits.push(`${buffer.length} events`);
   // Rendezvous (can players find this table?) and mirroring (is the cloud
@@ -324,7 +325,7 @@ const mirror = (event) => {
 };
 
 const registerTable = () => {
-  if (!tunnelUrl) return;
+  if (!tunnelUrl || !tunnelHealthy) return;
   if (!GM_TOKEN) {
     log("no GM_TOKEN (set env GM_TOKEN or create .secrets.local) — skipping rendezvous; give players the URL directly", "warn");
     return;
@@ -611,6 +612,46 @@ const isSpyWrite = (req) => isLocalRequest(req) && req.headers["x-fh-spy"] === "
 // ---------- Cloudflare Tunnel (plan §12.2) ----------
 // An HTTPS page cannot fetch http:// — this tunnel is not an optimization,
 // it is the only way a browser on github.io can reach this process at all.
+// The tunnel can die while this process keeps running (cloudflared exits, or
+// the quick tunnel stops answering — seen 2026-12-12: the rendezvous kept
+// announcing a URL nobody could reach, so every tracker showed "unreachable").
+// So: (1) a cloudflared that exits is restarted, and its dead URL is withdrawn
+// from the rendezvous at once; (2) every minute this process calls its own
+// tunnel; three misses in a row restart cloudflared for a fresh URL. If two
+// restarts in a row never answer once, it stops restarting (this Mac's own
+// DNS may be what fails, not the tunnel) and only says so, loudly.
+let tunnelProc = null;
+let shuttingDown = false;
+let tunnelUpAt = 0;
+let tunnelReachable = null; // null = not checked yet
+let tunnelMisses = 0;
+let tunnelRestarts = 0; // restarts since the last successful self-check
+let tunnelRestartTimer = null;
+
+const scheduleTunnelRestart = (why) => {
+  if (tunnelRestartTimer) return;
+  if (tunnelRestarts >= 2) {
+    log(`tunnel: ${why} — not restarting again (2 restarts never answered). Close and relaunch the table.`, "error");
+    return;
+  }
+  tunnelRestarts += 1;
+  const delay = 5_000 * tunnelRestarts;
+  log(`tunnel: ${why} — starting a new tunnel in ${delay / 1000}s`, "warn");
+  tunnelRestartTimer = setTimeout(() => {
+    tunnelRestartTimer = null;
+    startTunnel();
+  }, delay);
+};
+
+const withdrawTunnel = () => {
+  tunnelUrl = null;
+  tunnelHealthy = false;
+  tunnelReachable = null;
+  tunnelMisses = 0;
+  // Players then read "table closed" (grey) instead of a dead address.
+  if (GM_TOKEN) deleteTable();
+};
+
 const startTunnel = () => {
   log("starting Cloudflare Tunnel…");
   let proc;
@@ -622,13 +663,18 @@ const startTunnel = () => {
     printStatus();
     return;
   }
+  tunnelProc = proc;
   const urlPattern = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
   const onData = (chunk) => {
+    if (tunnelProc !== proc) return;
     const text = chunk.toString();
     const match = urlPattern.exec(text);
     if (match && !tunnelUrl) {
       tunnelUrl = match[0];
       tunnelHealthy = true;
+      tunnelUpAt = Date.now();
+      tunnelMisses = 0;
+      tunnelReachable = null;
       log(`tunnel up: ${tunnelUrl}`);
       registerTable();
       printStatus();
@@ -637,16 +683,53 @@ const startTunnel = () => {
   proc.stdout.on("data", onData);
   proc.stderr.on("data", onData);
   proc.on("exit", (code) => {
-    tunnelHealthy = false;
+    if (tunnelProc !== proc) return;
+    tunnelProc = null;
+    withdrawTunnel();
     log(`cloudflared exited (code ${code}) — players cannot reach this table until it restarts`, "error");
     printStatus();
+    if (!shuttingDown) scheduleTunnelRestart("cloudflared exited");
   });
   proc.on("error", (err) => {
-    tunnelHealthy = false;
+    if (tunnelProc !== proc) return;
+    tunnelProc = null;
+    withdrawTunnel();
     log(`cloudflared error: ${err.message}. Install it: brew install cloudflared`, "error");
     printStatus();
   });
   return proc;
+};
+
+const checkTunnel = () => {
+  if (!TUNNEL || !tunnelUrl || !tunnelProc) return;
+  if (Date.now() - tunnelUpAt < 90_000) return; // a new quick tunnel needs a moment to be reachable
+  const url = tunnelUrl;
+  getJson(`${url}/health`, 10_000)
+    .then(() => {
+      if (url !== tunnelUrl) return;
+      if (tunnelReachable === false) log("tunnel reachable again");
+      tunnelReachable = true;
+      tunnelMisses = 0;
+      tunnelRestarts = 0;
+    })
+    .catch((err) => {
+      if (url !== tunnelUrl) return;
+      tunnelMisses += 1;
+      tunnelReachable = false;
+      log(`tunnel self-check failed (${tunnelMisses}/3): ${err.message}`, "warn");
+      printStatus();
+      if (tunnelMisses >= 3 && tunnelProc) {
+        const proc = tunnelProc;
+        tunnelProc = null;
+        withdrawTunnel();
+        try {
+          proc.kill("SIGTERM");
+        } catch {
+          /* already gone */
+        }
+        scheduleTunnelRestart("tunnel not answering");
+      }
+    });
 };
 
 // ---------- HTTP server ----------
@@ -721,6 +804,7 @@ const server = http.createServer(async (req, res) => {
       events: buffer.length,
       tunnel: tunnelUrl,
       tunnelHealthy,
+      tunnelReachable,
       rendezvous: heartbeatOk,
       mirroring: MIRROR,
       characters: archive.size,
@@ -931,6 +1015,7 @@ const server = http.createServer(async (req, res) => {
         now: new Date(now).toISOString(),
         bridge: wsClients.size,
         tunnel: tunnelUrl,
+        tunnelReachable,
         players: [...destiny.values()]
           .map((r) => publicPlayer(r, now, r.pendingRefresh))
           .sort((a, b) => String(a.sheet?.name || a.pseudo).localeCompare(String(b.sheet?.name || b.pseudo))),
@@ -1121,6 +1206,7 @@ const startServer = () => {
     // NOT the same thing as mirroring events to the cloud backstop (§12.6), and
     // must keep heartbeating even when --no-mirror disables the latter.
     setInterval(registerTable, 5 * 60 * 1000).unref();
+    if (TUNNEL) setInterval(checkTunnel, 60_000).unref();
   });
 };
 
@@ -1163,7 +1249,15 @@ if (MIRROR) {
 }
 
 const shutdown = (signal) => {
+  shuttingDown = true;
   log(`${signal} received, shutting down…`);
+  if (tunnelProc) {
+    try {
+      tunnelProc.kill("SIGTERM");
+    } catch {
+      /* already gone */
+    }
+  }
   if (GM_TOKEN) deleteTable();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1000).unref();
