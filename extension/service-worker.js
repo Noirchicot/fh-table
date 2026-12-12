@@ -70,16 +70,24 @@ const setStatus = async (status, error = "") => {
   await broadcast();
 };
 
+// AboveVTT 1.62 sends inject_chat through D&D Beyond's own message broker
+// (window.diceRoller.ddbDispatch) and no longer keeps window.MB.ws. Either
+// path counts as "connected"; the old one is kept for older AboveVTT builds.
 const probeMainWorld = () => ({
   ready: !!(window.MB && typeof window.MB.inject_chat === "function"),
-  connected: !!(window.MB?.ws && window.MB.ws.readyState === 1),
+  connected: !!(
+    (window.MB?.ws && window.MB.ws.readyState === 1) ||
+    (window.diceRoller && typeof window.diceRoller.ddbDispatch === "function")
+  ),
   dm: window.DM === true,
 });
 
 const injectMainWorld = async (payload) => {
   if (!window.MB || typeof window.MB.inject_chat !== "function") return { ok: false, error: "AboveVTT message bridge is unavailable." };
   if (window.DM !== true) return { ok: false, error: "The open AboveVTT tab is not the DM table." };
-  if (!window.MB.ws || window.MB.ws.readyState !== 1) return { ok: false, error: "AboveVTT is visible but its game connection is offline." };
+  const legacyOpen = !!(window.MB.ws && window.MB.ws.readyState === 1);
+  const ddbBroker = !!(window.diceRoller && typeof window.diceRoller.ddbDispatch === "function");
+  if (!legacyOpen && !ddbBroker) return { ok: false, error: "AboveVTT is visible but its game connection is offline." };
   try {
     // payload.inject carries whisper/sendTo/player/img always, and
     // rollType/rollTitle/result when the event's intent supports them

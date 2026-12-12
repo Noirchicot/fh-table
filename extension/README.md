@@ -36,8 +36,9 @@ revisions print an explicit `UPDATE ... supersedes ...` line.
 
 - Manifest V3, Chrome/Edge 116+.
 - AboveVTT 1.59 source pin: `8bcadd82fd88eef31b40ba60b630aae5de5ceb7e`.
-- Required AboveVTT internals: `window.MB.inject_chat`, an open `window.MB.ws`,
-  and `window.DM === true`.
+- Required AboveVTT internals: `window.MB.inject_chat`, `window.DM === true`,
+  and a game connection: `window.diceRoller.ddbDispatch` (AboveVTT 1.62, checked
+  2026-12-12) or, on older builds, an open `window.MB.ws`.
 - Event contract: `fh-event/1`; machines read `intent`, while `display` remains
   a presentation fallback only.
 
