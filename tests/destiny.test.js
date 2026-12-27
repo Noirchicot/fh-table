@@ -143,6 +143,19 @@ test("the bridge prints a shared card with the card's arcana as portrait", () =>
   assert.equal(plan.inject.img, "https://noirchicot.github.io/fh-phb/assets/img/tarot/major/thumbs/XVIII.jpg");
 });
 
+test("a card's pictures come from the site's own folder, and nowhere else", () => {
+  const sky = ["ciel-telva-7.webp", "ciel-trien-2.webp", "ciel-forgon-3.webp", "ciel-ono-10.webp", "ciel-cerkato-1.webp"];
+  assert.deepEqual(cleanCard(vibCard({ pics: sky })).pics, sky);
+  assert.deepEqual(cleanCard(vibCard({ pics: ["../x.webp", "https://evil.example/a.png", "a.svg", 'a".png', "data:image/png;base64,AA", 7, "ok.png"] })).pics, ["ok.png"]);
+  assert.deepEqual(cleanCard(vibCard({ pics: "ciel-telva-7.webp" })).pics, []);
+  assert.deepEqual(cleanCard(vibCard()).pics, []);
+  const html = destinyCardHtml(vibCard({ pics: [...sky, 'x" onerror="alert(1).png'] }));
+  assert.equal(html.match(/<img /g).length, 5);
+  assert.match(html, /<img src="https:\/\/noirchicot\.github\.io\/fh-phb\/characters\/img\/ciel-ono-10\.webp" alt="" style="[^"]*width:20%/);
+  assert.doesNotMatch(html, /onerror/);
+  assert.doesNotMatch(destinyCardHtml(vibCard()), /<img/);
+});
+
 // ---------- the real server ----------
 const startFakeWorker = () =>
   new Promise((resolve) => {

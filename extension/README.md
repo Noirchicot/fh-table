@@ -60,6 +60,9 @@ Players open the tracker (`noirchicot.github.io/fh-phb/destiny/`), press
   damage) stay clickable roll buttons in AboveVTT: every other number is
   wrapped in AboveVTT's own `ignore-abovevtt-formating` class, which its dice
   scanner skips (AboveVTT 1.61 and later);
+- a card may carry **pictures** (`pics`, six at most): file names only, read from
+  the site's `characters/img/` folder and printed side by side as one image. The
+  character sheet uses it for the Moonkeeper's sky (five strips, one per moon);
 - actions done while the table was closed are queued on the player's device and
   sent at the next connection, marked "earlier, HH:MM";
 - the copy of every character is saved in `~/fh-archive/<CODE>/destiny/`

@@ -98,6 +98,9 @@ export const cleanActions = (raw, now = Date.now()) => {
 // Arcana power or a roll. Plain strings only, bounded; in `text`, [[2d10]]
 // marks a real roll (the bridge leaves it rollable, every other number is
 // shielded from AboveVTT's dice scanner).
+// A card may carry pictures: plain file names only, looked up by the bridge in
+// the site's own image folder. A path, an address or data never gets through.
+const PIC_RE = /^[a-z0-9]+(-[a-z0-9]+)*\.(webp|jpg|png)$/;
 const CARD_KINDS = new Set(["vibration", "power", "roll"]);
 export const cleanCard = (raw) => {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -120,6 +123,7 @@ export const cleanCard = (raw) => {
     table: rows(raw.table, 12, 40, 20),
     note: long(raw.note, 400),
     foot: long(raw.foot, 400),
+    pics: Array.isArray(raw.pics) ? raw.pics.filter((p) => typeof p === "string" && p.length <= 55 && PIC_RE.test(p)).slice(0, 6) : [],
   };
 };
 

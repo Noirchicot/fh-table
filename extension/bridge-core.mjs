@@ -264,6 +264,17 @@ export const destinyHtml = ({ head, rows }) =>
 // A spell-style card (Vibration, Arcana power), styled inline: AboveVTT's
 // sanitizer keeps class and style and allows div/table/p/b/em/span.
 const DAMAGE_TYPES = ["Acid", "Bludgeoning", "Cold", "Fire", "Force", "Lightning", "Necrotic", "Piercing", "Poison", "Psychic", "Radiant", "Slashing", "Thunder"];
+// A card's pictures sit side by side and make one image (the Moonkeeper's five
+// moons are five strips of one sky). Only names from the site's own folder.
+export const PICS = "https://noirchicot.github.io/fh-phb/characters/img/";
+const pictures = (list) => {
+  const l = (Array.isArray(list) ? list : []).filter((p) => /^[a-z0-9-]{1,55}\.(webp|jpg|png)$/.test(p)).slice(0, 6);
+  return l.length
+    ? `<div class="${AVTT_IGNORE}" style="display:flex;max-width:420px;border-radius:6px;overflow:hidden;background:#161c3d;margin:2px 0 6px">` +
+      l.map((p) => `<img src="${PICS}${p}" alt="" style="display:block;width:${100 / l.length}%;height:auto;margin:0;border:0;border-radius:0">`).join("") +
+      `</div>`
+    : "";
+};
 export const destinyCardHtml = (card) => {
   const c = card || {};
   const acc = c.kind === "power" ? "#8a6a2a" : "#5b3fa3";
@@ -319,7 +330,7 @@ export const destinyCardHtml = (card) => {
   const foot = c.foot
     ? `<div class="${AVTT_IGNORE}" style="color:#6b6255;font-size:11px;border-top:1px solid ${acc}33;padding-top:3px">${escapeHtml(c.foot)}</div>`
     : "";
-  return `<div style="border-left:3px solid ${acc};padding-left:7px">${head}${grid}${body}${table}${note}${foot}</div>`;
+  return `<div style="border-left:3px solid ${acc};padding-left:7px">${head}${pictures(c.pics)}${grid}${body}${table}${note}${foot}</div>`;
 };
 
 const appendSeen = (ledger, id) => {
