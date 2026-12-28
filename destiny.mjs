@@ -17,6 +17,7 @@
 // the tunnel URL.
 
 import { cleanText, clampInt } from "./lib.mjs";
+import { cleanRoll } from "./rolls.mjs";
 
 export const DESTINY_SCHEMA = "fh-destiny/1";
 export const DESTINY_KINDS = new Set(["hello", "sync", "ping", "refresh-applied", "refresh-declined", "share"]);
@@ -110,6 +111,7 @@ export const cleanCard = (raw) => {
     Array.isArray(v)
       ? v.slice(0, n).filter(Array.isArray).map((r) => [str(r[0], a), str(r[1], b)]).filter((r) => r[0] || r[1])
       : [];
+  const roll = cleanRoll(raw.roll); // "Roll in VTT": the table adds its tag, see rolls.mjs
   const long = (v, max) => (typeof v === "string" ? v.replace(/\r/g, "").slice(0, max).replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "") : "");
   return {
     kind: CARD_KINDS.has(raw.kind) ? raw.kind : "vibration",
@@ -124,6 +126,7 @@ export const cleanCard = (raw) => {
     note: long(raw.note, 400),
     foot: long(raw.foot, 400),
     pics: Array.isArray(raw.pics) ? raw.pics.filter((p) => typeof p === "string" && p.length <= 55 && PIC_RE.test(p)).slice(0, 6) : [],
+    ...(roll ? { roll } : {}),
   };
 };
 

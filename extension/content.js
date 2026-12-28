@@ -25,3 +25,10 @@ chrome.runtime.onMessage.addListener((message) => {
 chrome.runtime.sendMessage({ type: "fh-bridge-content-ready" }).then(render).catch(() => {
   render({ enabled: true, status: "error", error: "extension service worker unavailable" });
 });
+
+// A linked roll read in the page (roll-watch.mjs). The service worker takes it
+// to the table server, which knows its own tags and ignores anything else.
+window.addEventListener("message", (event) => {
+  if (event.source !== window || event.data?.type !== "fh-linked-roll") return;
+  chrome.runtime.sendMessage({ type: "fh-bridge-roll", roll: event.data.roll }).catch(() => {});
+});

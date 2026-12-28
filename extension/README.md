@@ -1,9 +1,10 @@
 # Fate's Hand — AboveVTT Bridge (package 12b)
 
 Chrome/Edge extension for the DM's machine. It subscribes to the table server on
-loopback and posts **plain resolved text** into AboveVTT's game log. It never
-sends slash commands or dice expressions, so AboveVTT never rolls a second,
-divergent result.
+loopback and posts **plain resolved text** into AboveVTT's game log. A result the
+sheet already rolled is never sent as a dice expression, so AboveVTT never rolls
+a second, divergent one. The only rolls it hands to AboveVTT are those still to
+be made: a card's own dice, and "Roll in VTT" (below).
 
 ## Load for the live test
 
@@ -39,6 +40,9 @@ revisions print an explicit `UPDATE ... supersedes ...` line.
 - Required AboveVTT internals: `window.MB.inject_chat`, `window.DM === true`,
   and a game connection: `window.diceRoller.ddbDispatch` (AboveVTT 1.62, checked
   2026-12-12) or, on older builds, an open `window.MB.ws`.
+- For *Roll in VTT* (read in the source of AboveVTT 1.63, `cbf3cc1`): the class
+  `abovevtt-slash-command-journal`, `window.diceRoller.ddbonmessage`,
+  `window.MB.handle_injected_data`.
 - Event contract: `fh-event/1`; machines read `intent`, while `display` remains
   a presentation fallback only.
 
@@ -69,6 +73,22 @@ Players open the tracker (`noirchicot.github.io/fh-phb/destiny/`), press
   (`<pseudo>.json`, plus `actions-YYYY-MM.jsonl`). A different character sent
   under the same pseudo never overwrites it silently: the old file is kept as
   `<pseudo>.<date>.bak.json`.
+
+**Roll in VTT** (0.3.0): on the character sheet, right-click a roll (hold it on a
+touch screen) and choose *Roll in VTT*. The game log then shows a card with
+AboveVTT's own roll button, titled `Stealth - Sol #K7Q`. Whoever clicks it, the
+DM or a player, rolls with AboveVTT's dice; the bridge recognises the tag in the
+result (`roll-watch.mjs`, both with 3D dice and without) and reports the dice to
+the table server, and the sheet that is waiting applies the rule, for example a
+natural 1 and its Destiny Point.
+
+- Only the **first** result of a button counts; a second click is marked "not
+  counted" on the spy page.
+- A player who rolls **to Self** in AboveVTT shows the result to nobody, the DM's
+  page included, so it cannot come back: the sheet has a field to type it.
+- The way back needs table server and extension 0.3.0. With an older one the
+  button still appears, and the sheet says that the result will not come back.
+- A linked roll stays good for six hours, or until the table server stops.
 
 **Activity spy:** open `http://127.0.0.1:8791/spy` on the Mac. One card per
 player (Points, Score, dice, Vibrations, Exhaustion, online dot), the stream

@@ -6,10 +6,12 @@ import {
   planEvent,
   startWebSocketKeepAlive,
 } from "./bridge-core.mjs";
+import { watchRolls } from "./roll-watch.mjs";
 
 const STORAGE_KEY = "fhAboveVttBridge";
 const DDB_URLS = ["https://www.dndbeyond.com/campaigns/*", "https://www.dndbeyond.com/characters*"];
 const RETRY_MAX_MS = 30_000;
+const TABLE = "127.0.0.1:8791";
 
 let state = {
   enabled: false,
@@ -132,6 +134,9 @@ const deliverToAboveVtt = async (plan) => {
   const target = await findAboveVttTab();
   if (!target.ok) return target;
   try {
+    // A card that carries a roll: be ready to read its result before it can be
+    // clicked. Asked each time, because AboveVTT rebuilds these objects.
+    if (plan.linked) await chrome.scripting.executeScript({ target: { tabId: target.tabId }, world: "MAIN", func: watchRolls });
     const result = await chrome.scripting.executeScript({
       target: { tabId: target.tabId },
       world: "MAIN",
@@ -142,6 +147,23 @@ const deliverToAboveVtt = async (plan) => {
   } catch (error) {
     return { ok: false, error: `Could not reach the AboveVTT tab: ${error?.message || "unknown error"}` };
   }
+};
+
+// The result of a linked roll goes to the table server. A table that restarts at
+// that moment is given a few seconds; after that the player types the result.
+const reportRoll = async (roll, tries = 4) => {
+  if (!state.code) return;
+  try {
+    const answer = await fetch(`http://${TABLE}/feed/${encodeURIComponent(state.code)}/roll`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(roll),
+    });
+    if (answer.status < 500) return;
+  } catch {
+    /* tried again below */
+  }
+  if (tries > 1) setTimeout(() => reportRoll(roll, tries - 1), 2_000);
 };
 
 const closeForRetry = (error) => {
@@ -203,8 +225,9 @@ function connect() {
   if (!state.enabled || !state.code || socket) return;
   intentionalClose = false;
   setStatus("connecting", "");
-  const since = state.cursor ? `?since=${encodeURIComponent(state.cursor)}` : "";
-  const next = new WebSocket(`ws://127.0.0.1:8791/feed/${encodeURIComponent(state.code)}/ws${since}`);
+  // rolls=1: this bridge reports the result of a linked roll (0.3.0)
+  const since = state.cursor ? `&since=${encodeURIComponent(state.cursor)}` : "";
+  const next = new WebSocket(`ws://${TABLE}/feed/${encodeURIComponent(state.code)}/ws?rolls=1${since}`);
   socket = next;
   next.onopen = () => {
     if (socket !== next) return;
@@ -244,7 +267,7 @@ const stop = async () => {
   await broadcast();
 };
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === "fh-bridge-get-status") {
     sendResponse(publicState());
     return;
@@ -269,6 +292,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === "fh-bridge-stop") {
     stop().then(() => sendResponse({ ok: true, state: publicState() }));
     return true;
+  }
+  if (message?.type === "fh-bridge-roll" && sender.tab) {
+    reportRoll(message.roll);
+    return;
   }
   if (message?.type === "fh-bridge-content-ready") {
     sendResponse(publicState());

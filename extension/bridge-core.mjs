@@ -275,8 +275,28 @@ const pictures = (list) => {
       `</div>`
     : "";
 };
+// "Roll in VTT": the card holds a roll that is still to be made. AboveVTT turns
+// a slash command inside this class into its own roll button, for the DM and for
+// every player, and the tag in the title (rolls.mjs) lets roll-watch.mjs know the
+// result again. The kind after the colon is what gives a damage roll its type.
+const SLASH = "abovevtt-slash-command-journal";
+export const linkedRoll = (roll) => {
+  const expr = text(roll?.expr);
+  const title = text(roll?.title);
+  const type = text(roll?.type, "roll");
+  if (!/^\d{1,2}d[\dkhlmin+-]*[\dkhlmin]$/.test(expr) || !/^[\x20-\x7e]+ #[A-Z2-9]{3}$/.test(title) || /[/:()<>"]/.test(title) || !/^[a-z ]+$/.test(type)) return "";
+  return (
+    `<p style="margin:4px 0 2px"><span class="${SLASH}">/r ${expr} ${escapeHtml(title)}:${cap(type)}</span></p>` +
+    `<p class="${AVTT_IGNORE}" style="margin:0 0 4px;color:#6b6255;font-size:11px">Click to roll. The first result goes back to the sheet.</p>`
+  );
+};
+// D&D Beyond's message reader stops on some characters beyond ASCII, and then a
+// player's log misses the line: a linked roll is sent with none.
+const asciiHtml = (html) => html.replace(/[^\x00-\x7e]/gu, (ch) => `&#${ch.codePointAt(0)};`);
+
 export const destinyCardHtml = (card) => {
   const c = card || {};
+  const linked = c.roll ? linkedRoll(c.roll) : "";
   const acc = c.kind === "power" ? "#8a6a2a" : "#5b3fa3";
   const head =
     `<div class="${AVTT_IGNORE}" style="border-bottom:1px solid ${acc}55;padding-bottom:3px;margin-bottom:4px">` +
@@ -306,7 +326,8 @@ export const destinyCardHtml = (card) => {
         .join("") +
       `</table>`
     : "";
-  const body = String(c.text || "")
+  // the text of a linked roll only repeats its dice, for a table older than it
+  const body = linked || String(c.text || "")
     .split(/\n\n+/)
     .filter((p) => p.trim())
     .map((p) => {
@@ -330,7 +351,8 @@ export const destinyCardHtml = (card) => {
   const foot = c.foot
     ? `<div class="${AVTT_IGNORE}" style="color:#6b6255;font-size:11px;border-top:1px solid ${acc}33;padding-top:3px">${escapeHtml(c.foot)}</div>`
     : "";
-  return `<div style="border-left:3px solid ${acc};padding-left:7px">${head}${pictures(c.pics)}${grid}${body}${table}${note}${foot}</div>`;
+  const html = `<div style="border-left:3px solid ${acc};padding-left:7px">${head}${pictures(c.pics)}${grid}${body}${table}${note}${foot}</div>`;
+  return linked ? asciiHtml(html) : html;
 };
 
 const appendSeen = (ledger, id) => {
@@ -362,8 +384,9 @@ export const planEvent = (rawLedger, event) => {
     return {
       action: "deliver",
       revised: false,
-      message: [text(card.title), text(card.sub)].filter(Boolean).join(" · "),
+      message: [text(card.title), text(card.sub), card.roll ? `to roll: ${text(card.roll.expr)} #${text(card.roll.tag)}` : ""].filter(Boolean).join(" · "),
       html: destinyCardHtml(card),
+      linked: !!card.roll,
       inject: injectionFields(event),
       nextLedger: { seenIds, rolls: ledger.rolls },
     };

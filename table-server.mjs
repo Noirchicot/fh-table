@@ -37,6 +37,7 @@ import {
   makeSeqGenerator,
   sinceSlice,
   isAllowedOrigin,
+  EXTENSION_ORIGINS,
   timingSafeEqual,
   makeRateLimiter,
   cleanText,
@@ -47,6 +48,7 @@ import {
   applyBuildWrite,
   attachActorAvatar,
 } from "./lib.mjs";
+import { cleanIds, cleanReport, makeRollDesk, reportLine } from "./rolls.mjs";
 import { encodeFrame, decodeFrames, handshakeResponse, OPCODE } from "./ws.mjs";
 import {
   cleanDestinyPost,
@@ -468,6 +470,7 @@ const destinyActions = []; // newest last, for the spy page
 const DESTINY_RING_MAX = 1_000;
 const destinySeen = makeSeenSet();
 const destinyLimited = makeRateLimiter(120, 60_000);
+const rollDesk = makeRollDesk(); // "Roll in VTT", in memory: it lives as long as the AboveVTT lines it goes with
 
 const destinyFile = (pseudo) => path.join(DESTINY_DIR, `${pseudo}.json`);
 const destinyActionsFile = (t = Date.now()) =>
@@ -587,10 +590,16 @@ const handleDestinyPost = (pseudo, post, now = Date.now()) => {
   }
 
   let added = 0;
+  let roll = null;
   const lines = [];
   if (post.kind === "share" && post.card) {
     // "Send to game log": the card goes to the AboveVTT log as it is; the spy
-    // and the actions file keep one line saying it was sent.
+    // and the actions file keep one line saying it was sent. A card that holds
+    // a roll gets its tag here, and the answer tells the sheet what to wait for.
+    if (post.card.roll) {
+      roll = rollDesk.open({ pseudo, label: post.card.title, by: pseudo, ...post.card.roll });
+      post.card.roll = { expr: roll.expr, type: roll.type, tag: roll.tag, title: roll.title };
+    }
     const cardId = `${now.toString(36)}${crypto.randomBytes(3).toString("hex")}`;
     publish(destinyEvent({ code: CODE, pseudo, sheet: record.sheet, kind: "card", card: post.card, now, id: `destiny-card-${pseudo}-${cardId}` }), { mirror: false });
     const row = { key: `${pseudo}|card-${cardId}`, id: `card-${cardId}`, pseudo, name: record.sheet?.name || pseudo, t: now, m: `Sent to the game log: ${post.card.title}${post.card.sub ? ` (${post.card.sub})` : ""}`, k: "card", points: record.sheet?.points ?? null, at: nowIso };
@@ -627,22 +636,44 @@ const handleDestinyPost = (pseudo, post, now = Date.now()) => {
   const refresh = record.pendingRefresh
     ? { id: record.pendingRefresh.id, at: record.pendingRefresh.at, char: record.pendingRefresh.char, sheet: record.pendingRefresh.sheet }
     : null;
-  return { ok: true, added, refresh };
+  // reads: false when no connected bridge can report a result (an extension
+  // older than 0.3.0, or none): the sheet then says so instead of waiting.
+  return { ok: true, added, refresh, ...(roll ? { roll: { id: roll.id, tag: roll.tag, reads: [...wsClients].some((s) => s.fhReadsRolls), bridge: wsClients.size } } : {}) };
+};
+
+// A linked roll was clicked in AboveVTT and the bridge read its dice.
+const handleRollReport = (report, now = Date.now()) => {
+  const settled = rollDesk.settle(report);
+  if (!settled) return { ok: true, known: false, first: false };
+  const { roll, first } = settled;
+  const record = destiny.get(roll.pseudo);
+  const id = `roll-${roll.id}${first ? "" : `-${now.toString(36)}`}`;
+  const row = { key: `${roll.pseudo}|${id}`, id, pseudo: roll.pseudo, name: record?.sheet?.name || roll.pseudo, t: now, m: reportLine(roll, report.result, first), k: "vtt", points: null, at: new Date(now).toISOString() };
+  destinySeen.add(row.key);
+  destinyActions.push(row);
+  if (destinyActions.length > DESTINY_RING_MAX) destinyActions.splice(0, destinyActions.length - DESTINY_RING_MAX);
+  fs.mkdirSync(DESTINY_DIR, { recursive: true });
+  fs.appendFileSync(destinyActionsFile(now), `${JSON.stringify(row)}\n`);
+  return { ok: true, known: true, first };
 };
 
 // The spy page and its controls are for the DM's own browser only. A request
 // that came through the tunnel carries Cloudflare's headers and the tunnel's
 // hostname; one from another web page carries a foreign Origin. Both are refused.
-const isLocalRequest = (req) => {
+const isLocalRequest = (req, originOk = (o) => new RegExp(`^http://(127\\.0\\.0\\.1|localhost):${PORT}$`).test(o)) => {
   if (req.headers["cf-ray"] || req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"]) return false;
   const addr = req.socket.remoteAddress || "";
   if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(addr)) return false;
   const hostOk = new RegExp(`^(127\\.0\\.0\\.1|localhost):${PORT}$`);
   if (!hostOk.test(req.headers.host || "")) return false;
   const origin = req.headers.origin;
-  if (origin && !new RegExp(`^http://(127\\.0\\.0\\.1|localhost):${PORT}$`).test(origin)) return false;
+  if (origin && !originOk(origin)) return false;
   return true;
 };
+// The AboveVTT bridge in the DM's Chrome: same Mac, and an extension's Origin,
+// which no web page can put on a request.
+const isBridgeRequest = (req) =>
+  isLocalRequest(req, (o) => EXTENSION_ORIGINS.some((re) => re.test(o))) && !!req.headers.origin;
 const isSpyWrite = (req) => isLocalRequest(req) && req.headers["x-fh-spy"] === "1";
 
 // ---------- Cloudflare Tunnel (plan §12.2) ----------
@@ -934,6 +965,19 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // ---------- POST /feed/:code/roll — the bridge reports a linked roll ----------
+  if (parts[0] === "feed" && parts[1] === CODE && parts[2] === "roll" && parts.length === 3 && req.method === "POST") {
+    if (!isBridgeRequest(req)) return sendJson(res, req, { error: "only the AboveVTT bridge on this Mac reports rolls" }, 403);
+    let report = null;
+    try {
+      report = cleanReport(JSON.parse(await readBody(req)));
+    } catch {
+      /* unreadable: refused below */
+    }
+    if (!report) return sendJson(res, req, { error: "invalid roll report" }, 400);
+    return sendJson(res, req, handleRollReport(report));
+  }
+
   // ---------- /party/:code[/:pseudo] (plan §13.13 — served from the local archive) ----------
   if (parts[0] === "party" && parts[1]) {
     if (parts[1] !== CODE) return sendJson(res, req, { error: "unknown campaign code" }, 403);
@@ -1098,6 +1142,16 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, req, handleDestinyPost(pseudo, post));
     }
 
+    // The sheet waits for its linked rolls: one held answer for all of them.
+    if (parts.length === 4 && parts[3] === "rolls" && req.method === "GET") {
+      const ids = cleanIds(u.searchParams.get("ids"));
+      if (!ids.length) return sendJson(res, req, { error: "no roll asked for" }, 400);
+      const held = rollDesk.wait(pseudo, ids, clampInt(u.searchParams.get("wait"), 0, 25, 0) * 1000);
+      res.on("close", held.cancel);
+      const rolls = await held.answer;
+      return res.destroyed ? undefined : sendJson(res, req, { rolls });
+    }
+
     if (parts.length === 4 && parts[3] === "refresh" && (req.method === "POST" || req.method === "DELETE")) {
       if (!isSpyWrite(req)) return sendJson(res, req, { error: "local only" }, 403);
       const record = destiny.get(pseudo);
@@ -1178,6 +1232,7 @@ server.on("upgrade", (req, socket) => {
     socket.write(encodeFrame(JSON.stringify({ seq: row.seq, event: row.event })));
   }
 
+  socket.fhReadsRolls = u.searchParams.get("rolls") === "1"; // the bridge, from 0.3.0
   wsClients.add(socket);
   printStatus();
 
