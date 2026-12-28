@@ -279,6 +279,8 @@ const pictures = (list) => {
 // a slash command inside this class into its own roll button, for the DM and for
 // every player, and the tag in the title (rolls.mjs) lets roll-watch.mjs know the
 // result again. The kind after the colon is what gives a damage roll its type.
+// The shield around it matters: without it AboveVTT makes a rules link of the
+// words it knows ("Stealth"), inside the command, and the title and tag are lost.
 const SLASH = "abovevtt-slash-command-journal";
 export const linkedRoll = (roll) => {
   const expr = text(roll?.expr);
@@ -286,7 +288,7 @@ export const linkedRoll = (roll) => {
   const type = text(roll?.type, "roll");
   if (!/^\d{1,2}d[\dkhlmin+-]*[\dkhlmin]$/.test(expr) || !/^[\x20-\x7e]+ #[A-Z2-9]{3}$/.test(title) || /[/:()<>"]/.test(title) || !/^[a-z ]+$/.test(type)) return "";
   return (
-    `<p style="margin:4px 0 2px"><span class="${SLASH}">/r ${expr} ${escapeHtml(title)}:${cap(type)}</span></p>` +
+    `<p style="margin:4px 0 2px"><span class="${AVTT_IGNORE}"><span class="${SLASH}">/r ${expr} ${escapeHtml(title)}:${cap(type)}</span></span></p>` +
     `<p class="${AVTT_IGNORE}" style="margin:0 0 4px;color:#6b6255;font-size:11px">Click to roll. The first result goes back to the sheet.</p>`
   );
 };

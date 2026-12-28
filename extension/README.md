@@ -85,7 +85,9 @@ natural 1 and its Destiny Point.
 - Only the **first** result of a button counts; a second click is marked "not
   counted" on the spy page.
 - A player who rolls **to Self** in AboveVTT shows the result to nobody, the DM's
-  page included, so it cannot come back: the sheet has a field to type it.
+  page included, so it cannot come back: for a natural 1 or 20, the player uses
+  the buttons of the sheet's Destiny panel, and stops the wait in the dice
+  launcher.
 - The way back needs table server and extension 0.3.0. With an older one the
   button still appears, and the sheet says that the result will not come back.
 - A linked roll stays good for six hours, or until the table server stops.

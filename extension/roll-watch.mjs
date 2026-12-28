@@ -13,7 +13,13 @@
 // never rolls, and a fault here never stops AboveVTT's own work.
 export const watchRolls = () => {
   const TAG = /#[A-HJKMNP-Z2-9]{3}(?![A-Za-z0-9])/i;
-  const say = (roll) => window.postMessage({ type: "fh-linked-roll", roll }, window.location.origin);
+  // AboveVTT hands some messages over twice (its log is redrawn, a network echo): each one is told once
+  const told = new Set();
+  const say = (message, roll) => {
+    if (message.id && told.has(message.id)) return;
+    told.add(message.id);
+    window.postMessage({ type: "fh-linked-roll", roll }, window.location.origin);
+  };
 
   const fromDice = (message) => {
     const title = message?.data?.action;
@@ -22,7 +28,7 @@ export const watchRolls = () => {
     const dice = (roll.diceNotation?.set || []).flatMap((set) =>
       (set.dice || []).map((d) => ({ f: Number(String(d.dieType || set.dieType).replace(/^d/i, "")), v: Number(d.dieValue), out: d.useInTotal === false })),
     );
-    say({ title, total: roll.result?.total, dice, by: message.data.context?.name || "", expr: roll.diceNotationStr || "" });
+    say(message, { title, total: roll.result?.total, dice, by: message.data.context?.name || "", expr: roll.diceNotationStr || "" });
   };
 
   // title='2d20kh1+7<br>[5d, 14]+7 = 21' : the dice in order, "d" = dropped, "^" = raised to a floor
@@ -36,7 +42,7 @@ export const watchRolls = () => {
     const dice = [...output.replace(/^2\*\[/, "").matchAll(/\[([^\]]*)\]/g)].flatMap((m, i) =>
       m[1].split(",").map((d) => ({ f: faces[i], v: parseInt(d, 10), out: /d/.test(d) })),
     );
-    say({ title: line.rollTitle, total: line.result, dice, by: line.player || "", expr });
+    say(message, { title: line.rollTitle, total: line.result, dice, by: line.player || "", expr });
   };
 
   const listen = (owner, name, hear) => {

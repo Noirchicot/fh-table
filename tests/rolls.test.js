@@ -98,6 +98,8 @@ test("the card becomes one AboveVTT roll button, ASCII only, and nothing of its 
   card.roll = { ...card.roll, tag: "K7Q", title: rollTitle(card.title, "Sol", "K7Q") };
   const html = destinyCardHtml(card);
   assert.match(html, /<span class="abovevtt-slash-command-journal">\/r 2d20kh1\+7 Epee Longsword - Sol #K7Q:To hit<\/span>/);
+  // shielded: AboveVTT makes links of the rules words it knows, even inside a command ("Stealth")
+  assert.match(html, /<span class="ignore-abovevtt-formating"><span class="abovevtt-slash-command-journal">/);
   assert.equal(html.match(/2d20kh1/g).length, 1);
   assert.doesNotMatch(html, /[^\x00-\x7e]/);
   assert.match(linkedRoll({ expr: "2d6+4", title: "Longsword - Sol #K7Q", type: "slashing damage" }), /:Slashing damage</);
@@ -141,10 +143,16 @@ test("3D dice: the tagged roll is reported, AboveVTT's own work is untouched", (
     const event = fulfilled("Stealth - Sol #K7Q", [{ dieType: "d20", dice: [{ dieType: "d20", dieValue: 5, useInTotal: false }, { dieType: "d20", dieValue: 14, useInTotal: true }] }], 21);
     assert.equal(win.diceRoller.ddbonmessage(event), "dice");
     win.diceRoller.ddbonmessage(fulfilled("Stealth", [], 12)); // someone else's roll
+    const twice = { data: event.data.replace('{"eventType"', '{"id":"m1","eventType"') };
+    const before = said.length;
+    win.diceRoller.ddbonmessage(twice);
+    win.diceRoller.ddbonmessage(twice); // AboveVTT hands it over again: told once
+    assert.equal(said.length, before + 1);
+    said.pop();
     win.diceRoller.ddbonmessage({ data: "pong" });
     win.diceRoller.ddbonmessage({ data: "not json, fulfilled" }); // a fault of ours stays ours
   });
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 6);
   assert.ok(calls.every((c) => c[1]));
   assert.deepEqual(said, [{ title: "Stealth - Sol #K7Q", total: 21, by: "Eric", expr: "2d20kh1+7", dice: [{ f: 20, v: 5, out: true }, { f: 20, v: 14, out: false }] }]);
 });
